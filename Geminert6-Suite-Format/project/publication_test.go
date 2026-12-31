@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A Source callback runs in the caller's process. These benign substitution
@@ -159,5 +160,90 @@ func TestWriteNewDestinationAppears(t *testing.T) {
 	items, e := os.ReadDir(td)
 	if e != nil || len(items) != 1 {
 		t.Fatalf("owned staging not cleaned: %v, %v", items, e)
+	}
+}
+
+func TestWriteNewConcurrentNoClobber(t *testing.T) {
+	meta, files := contents(t, fixture(t, "embedded"))
+	td := t.TempDir()
+	target := filepath.Join(td, "new.g6project")
+	// Both transactions must reach their source callbacks before publication.
+	// Neither may silently overwrite the other. The losing private stage must
+	// be cleaned, and only the verified winning ordinary file may remain.
+	ready := make(chan struct{}, 2)
+	release := make(chan struct{})
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+		}
+	}()
+	type outcome struct {
+		catalog Catalog
+		err     error
+	}
+	done := make(chan outcome, 2)
+	for i := 0; i < 2; i++ {
+		go func() {
+			started := false
+			src := func(c context.Context, r Resource) (io.ReadCloser, error) {
+				if !started {
+					started = true
+					ready <- struct{}{}
+					<-release
+				}
+				return source(files)(c, r)
+			}
+			out, err := WriteNew(ctx, target, meta, src)
+			done <- outcome{out, err}
+		}()
+	}
+	deadline := time.After(15 * time.Second)
+	for i := 0; i < 2; i++ {
+		select {
+		case <-ready:
+		case out := <-done:
+			t.Fatalf("publisher exited early: %v", out.err)
+		case <-deadline:
+			t.Fatal("publisher callback timeout")
+		}
+	}
+	close(release)
+	released = true
+	success := 0
+	var winner Catalog
+	for i := 0; i < 2; i++ {
+		var out outcome
+		select {
+		case out = <-done:
+		case <-deadline:
+			t.Fatal("publisher outcome timeout")
+		}
+		if out.err == nil {
+			success++
+			winner = out.catalog
+		} else if out.catalog.LogicalSHA256 != "" {
+			t.Fatal("failed publisher reported an authenticated result")
+		}
+	}
+	if success != 1 {
+		t.Fatalf("expected exactly one publication; got %d", success)
+	}
+	f, err := os.Open(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Verify(ctx, f, st.Size())
+	if err != nil || winner.LogicalSHA256 == "" || winner.LogicalSHA256 != got.LogicalSHA256 {
+		t.Fatalf("winning package could not be independently verified: %v", err)
+	}
+	items, err := os.ReadDir(td)
+	if err != nil || len(items) != 1 || items[0].Name() != filepath.Base(target) {
+		t.Fatalf("unexpected private publication leftovers: %v, %v", items, err)
 	}
 }

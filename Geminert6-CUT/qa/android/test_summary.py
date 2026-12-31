@@ -53,7 +53,7 @@ elif a[0]=="install":
 elif a[:4]==["shell","pm","list","instrumentation"]:
  if mode!="registration-fail":print("instrumentation:org.geminert6.cut.qualification/org.geminert6.cut.NativeQualification (target=org.geminert6.cut)")
 elif a[:4]==["shell","am","instrument","-w"]:
- assert a[4:]==["--no-test-api-access","org.geminert6.cut.qualification/org.geminert6.cut.NativeQualification"]
+ assert a[4:]==["-r","--no-test-api-access","org.geminert6.cut.qualification/org.geminert6.cut.NativeQualification"]
  if mode=="framework-fail":print("INSTRUMENTATION_STATUS: Error=Unable to find instrumentation info for: PRIVATE_SYNTHETIC_DETAIL\nINSTRUMENTATION_FAILED: PRIVATE_SYNTHETIC_DETAIL")
  else:print(os.environ["SYNTHETIC_SUCCESS_MARKERS"])
 else:raise SystemExit(19)

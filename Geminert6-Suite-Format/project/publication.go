@@ -105,7 +105,8 @@ func (s *stage) close() {
 // success. An ordinary source callback cannot substitute the staging pathname.
 // As with local file operations generally, simultaneous hostile same-principal
 // filesystem mutation is not a sandbox boundary; keep output directories under
-// your control. Unsupported roots/hard-link filesystems fail closed.
+// your control. Unsupported roots or filesystems without atomic no-replace
+// publication fail closed. Android also requires an app-owned private parent.
 func WriteNew(c context.Context, destination string, manifest []byte, source Source) (result Catalog, err error) {
 	var zero Catalog
 	if e := c.Err(); e != nil {
@@ -182,12 +183,12 @@ func WriteNew(c context.Context, destination string, manifest []byte, source Sou
 	if e = c.Err(); e != nil {
 		return zero, e
 	}
-	// Hard-link publication is no-clobber. Keep the verified file descriptor held;
-	// a stage/parent name substitution must never report success.
+	// The platform publication primitive is atomic and no-clobber. Keep the
+	// verified file descriptor held; stage/parent substitutions cannot report success.
 	if !sameParent() || !s.matches() {
 		return zero, fail("stage or destination identity changed")
 	}
-	if e = parent.Link(filepath.Join(s.name, stageLeaf), name); e != nil {
+	if e = s.publishNew(name); e != nil {
 		return zero, fmt.Errorf("new destination not published: %w", e)
 	}
 	committed := false
@@ -206,7 +207,7 @@ func WriteNew(c context.Context, destination string, manifest []byte, source Sou
 	}()
 	// Confirm the newly published directory entry refers to the original inode,
 	// and open under the still-pinned parent. Never open an unrelated destination.
-	if !sameParent() || !s.matches() || !entryIs(parent, name, s.fileID, false) {
+	if !sameParent() || !s.matchesPublished() || !entryIs(parent, name, s.fileID, false) {
 		return zero, fail("new destination identity uncertain; inspect the selected directory")
 	}
 	published, e := parent.Open(name)
@@ -228,11 +229,14 @@ func WriteNew(c context.Context, destination string, manifest []byte, source Sou
 	if first.Summary != second.Summary || !bytes.Equal(first.Manifest, second.Manifest) {
 		return zero, fail("published content differs from verified staging")
 	}
+	if e = s.syncPublished(); e != nil {
+		return zero, fmt.Errorf("new destination durability unconfirmed: %w", e)
+	}
 	st, e = published.Stat()
 	if e != nil {
 		return zero, e
 	}
-	if st.Size() != n || !os.SameFile(st, s.fileID) || !sameParent() || !s.matches() || !entryIs(parent, name, s.fileID, false) {
+	if st.Size() != n || !os.SameFile(st, s.fileID) || !sameParent() || !s.matchesPublished() || !entryIs(parent, name, s.fileID, false) {
 		return zero, fail("new destination identity changed")
 	}
 	if e = c.Err(); e != nil {
