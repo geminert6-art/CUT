@@ -10,5 +10,7 @@ classes="$(mktemp -d)"
 trap 'rm -rf -- "$classes"' EXIT
 "$JAVA_HOME/bin/javac" --release 8 -cp "$android" -d "$classes" \
   "$src/HighProfileClock.java" "$src/HighProfileCodecs.java" \
-  "$here/host/HighProfileClockTest.java"
+  "$src/HighProfilePlanes.java" "$src/HighProfileVideoRenderer.java" \
+  "$here/host/HighProfileClockTest.java" "$here/host/HighProfilePlanesTest.java"
 "$JAVA_HOME/bin/java" -cp "$classes:$android" org.geminert6.cut.HighProfileClockTest
+"$JAVA_HOME/bin/java" -cp "$classes:$android" org.geminert6.cut.HighProfilePlanesTest

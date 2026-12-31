@@ -1,0 +1,448 @@
+package streammedia
+
+import (
+	"context"
+	"fmt"
+	"github.com/geminert6-art/cut/timeline"
+	"github.com/geminert6-art/cut/timeline2"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"runtime"
+)
+
+const (
+	MaxCompositeFrames       int64 = 30 * 30 // initial 720p30 software qualification, not direct-render ceiling
+	MaxCompositeLayers             = 4
+	MaxCompositeLayerPixels  int64 = 1_200_000_000
+	minCompositeEncodedSpool int64 = 1 << 20
+)
+
+type CompositeAdmission struct {
+	Composition                                              timeline2.CompositionPlan
+	ReferenceBytes, ReservedBytes, DecodeFrames, LayerPixels int64
+	SourceIDs                                                []string
+}
+
+// AdmitCompositeVideo describes a separate, bounded, silent composition
+// profile. A broader editable timeline is never evidence of export support.
+func AdmitCompositeVideo(d timeline2.Document, o DirectOptions) (CompositeAdmission, error) {
+	var a CompositeAdmission
+	if o.MaxAssetBytes < 1 || o.MaxSpoolBytes < 1 || o.MaxOutputBytes < 1 || o.MaxSpoolBytes > math.MaxInt64-o.MaxOutputBytes ||
+		o.MaxFrames < 1 || o.MaxFrames > timeline2.MaxFrames || o.MaxClips < 1 || o.MaxClips > 64 ||
+		o.MaxDecodedFrames < 1 || o.MaxDecodedFrames > 12*timeline2.MaxFrames || o.StyledCaptions != nil {
+		return a, directFail("explicit bounded silent composition budget required; styled captions not qualified")
+	}
+	for _, t := range d.Tracks {
+		if t.Kind == "audio" && len(t.Clips) > 0 {
+			return a, directFail("composition cannot discard audio edits, including muted clips")
+		}
+	}
+	p, err := d.PrepareComposition()
+	if err != nil {
+		return a, err
+	}
+	s := p.Timeline
+	if s.FrameRate != (timeline2.Time{Numerator: 30, Denominator: 1}) || !((s.Width == 1280 && s.Height == 720) || (s.Width == 720 && s.Height == 1280)) ||
+		s.Frames < 1 || s.Frames > min(o.MaxFrames, MaxCompositeFrames) || len(s.Placements) > o.MaxClips || len(s.Visuals) == 0 || len(s.Audio) != 0 {
+		return a, directFail("composition supports up to 30 seconds of 720p30 silent video")
+	}
+	dur, err := timeline.Frames(s.Frames, s.FrameRate)
+	if err != nil || dur != d.Duration {
+		return a, directFail("composition duration must lie on exact output frame grid")
+	}
+	byID := map[string]*timeline2.Video{}
+	for _, source := range d.Sources {
+		if source.Audio != nil || source.Video == nil {
+			return a, directFail("composite source catalog must contain only silent originals")
+		}
+		v := source.Video
+		if v.Stream != 0 || v.Rotation != 0 || v.FirstPTSTicks != 0 || v.Width > 1920 || v.Height > 1920 ||
+			v.Width*v.Height > 1920*1080 || v.FrameRate.Denominator != 1 || !QualifiedDirectRate(v.FrameRate.Numerator) {
+			return a, directFail("composition source outside qualified zero-origin, unrotated, up-to-1080p integer CFR original")
+		}
+		byID[source.AssetID] = v
+	}
+	a.ReferenceBytes = s.Frames * int64(s.Width*s.Height*3)
+	if a.ReferenceBytes > o.MaxSpoolBytes-minCompositeEncodedSpool {
+		return CompositeAdmission{}, directFail("RGB verification reference exceeds spool budget")
+	}
+	a.ReservedBytes = o.MaxSpoolBytes + o.MaxOutputBytes
+	a.DecodeFrames = s.Frames * 4 // encode, storage/presentation metadata/decode proof
+	seen := map[string]bool{}
+	for i, x := range s.Visuals {
+		v := byID[x.AssetID]
+		// The decoder may scan full original even when a filter trims it.
+		a.DecodeFrames += v.FrameCount
+		if !seen[x.AssetID] {
+			seen[x.AssetID] = true
+			a.SourceIDs = append(a.SourceIDs, x.AssetID)
+			a.DecodeFrames += 2 * v.FrameCount
+		}
+		if a.DecodeFrames > o.MaxDecodedFrames {
+			return CompositeAdmission{}, directFail("composition source decode-work budget exceeded")
+		}
+		vis := p.Layers[i].Geometry.Visible
+		a.LayerPixels += int64(vis.Width) * int64(vis.Height) * (x.OutputEndFrame - x.OutputFirstFrame)
+		if a.LayerPixels > MaxCompositeLayerPixels {
+			return CompositeAdmission{}, directFail("software composition exceeds bounded visible pixel-work limit")
+		}
+	}
+	err = s.VisitCompositionRuns(context.Background(), MaxCompositeLayers, func(timeline2.CompositionRun) error { return nil })
+	if err != nil {
+		return CompositeAdmission{}, err
+	}
+	a.Composition = p
+	return a, nil
+}
+
+type compositeCursor struct {
+	pipe                     *framePipe
+	index, last              int64
+	pix                      []byte
+	mapping                  []int32
+	geometry                 timeline2.LayerGeometry
+	pixels                   timeline2.PixelPipeline
+	opaqueUngraded, identity bool
+}
+
+func openCompositeCursor(ctx context.Context, t DirectTools, s timeline2.VisualInterval, layer timeline2.PreparedLayer, v *timeline2.Video, path string, w, h int) (*compositeCursor, error) {
+	edit := s.VideoEdit()
+	q := &compositeCursor{index: s.SourceFirstFrame - 1, last: s.SourceEndFrame - 1, pix: make([]byte, v.Width*v.Height*3), geometry: layer.Geometry, pixels: layer.Pixels, opaqueUngraded: edit.Color == nil && edit.OpacityPermille == 1000}
+	g := layer.Geometry
+	q.identity = q.opaqueUngraded && g.QuarterTurns == 0 && g.Source == (timeline2.PixelRect{X: 0, Y: 0, Width: w, Height: h}) && g.Destination == g.Source && g.Visible == g.Destination && v.Width == w && v.Height == h
+	if !q.identity && edit.OpacityPermille != 0 {
+		q.mapping = make([]int32, g.Visible.Width*g.Visible.Height)
+		for y := 0; y < g.Visible.Height; y++ {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			for x := 0; x < g.Visible.Width; x++ {
+				sx, sy, ok := g.SourcePixel(g.Visible.X+x, g.Visible.Y+y)
+				if !ok || sx < 0 || sx >= v.Width || sy < 0 || sy >= v.Height {
+					return nil, directFail("composition geometry escaped coded raster")
+				}
+				q.mapping[y*g.Visible.Width+x] = int32((sy*v.Width + sx) * 3)
+			}
+		}
+	}
+	filter := fmt.Sprintf("trim=start_frame=%d:end_frame=%d,scale=in_color_matrix=bt709:in_range=tv:out_range=pc,format=rgb24", s.SourceFirstFrame, s.SourceEndFrame)
+	var err error
+	q.pipe, err = openFrames(ctx, t, path, s.VideoStream, filter, false)
+	if err != nil {
+		return nil, err
+	}
+	return q, nil
+}
+func (q *compositeCursor) advance(ctx context.Context, n int64) error {
+	if n < q.index || n > q.last || n < 0 {
+		return directFail("nonmonotonic composition source cursor")
+	}
+	for q.index < n {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if _, err := io.ReadFull(q.pipe.rd, q.pix); err != nil {
+			return directFail("composition source decoder frame missing")
+		}
+		q.index++
+	}
+	return nil
+}
+func (q *compositeCursor) closeExact(ctx context.Context) error {
+	if err := q.advance(ctx, q.last); err != nil {
+		return err
+	}
+	err := q.pipe.finish()
+	if err == nil {
+		q.pipe = nil
+	}
+	return err
+}
+func (q *compositeCursor) paint(ctx context.Context, dst []byte, w int) error {
+	if q.identity {
+		copy(dst, q.pix)
+		return ctx.Err()
+	}
+	r := q.geometry.Visible
+	if len(q.mapping) == 0 {
+		return ctx.Err()
+	} // fully offscreen or intentionally transparent
+	for y := 0; y < r.Height; y++ {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		base := ((y+r.Y)*w + r.X) * 3
+		for x := 0; x < r.Width; x++ {
+			from := int(q.mapping[y*r.Width+x])
+			to := base + x*3
+			if q.opaqueUngraded {
+				copy(dst[to:to+3], q.pix[from:from+3])
+			} else {
+				out := q.pixels.Over(timeline2.RGB8{R: q.pix[from], G: q.pix[from+1], B: q.pix[from+2]}, timeline2.RGB8{R: dst[to], G: dst[to+1], B: dst[to+2]})
+				dst[to], dst[to+1], dst[to+2] = out.R, out.G, out.B
+			}
+		}
+	}
+	return nil
+}
+func writeComplete(w io.Writer, b []byte) error {
+	n, err := w.Write(b)
+	if err == nil && n != len(b) {
+		err = io.ErrShortWrite
+	}
+	return err
+}
+
+// The caller owns a bounded reference file. Only the active layer decoders,
+// their one decoded frame each, their spatial lookup tables, and one output
+// raster are kept live. No project-sized memory allocation is made.
+func writeCompositeReference(ctx context.Context, t DirectTools, a CompositeAdmission, sources map[string]*timeline2.Video, records map[string]DirectAsset, out io.Writer, progress func(string, int64, int64)) error {
+	p := a.Composition
+	s := p.Timeline
+	canvas := make([]byte, s.Width*s.Height*3)
+	active := map[int]*compositeCursor{}
+	defer func() {
+		for _, q := range active {
+			q.pipe.abort()
+		}
+	}()
+	done := int64(0)
+	err := s.VisitCompositionRuns(ctx, MaxCompositeLayers, func(run timeline2.CompositionRun) error {
+		next := map[int]bool{}
+		for _, i := range run.Visuals {
+			next[i] = true
+		}
+		for i, q := range active {
+			if !next[i] {
+				if err := q.closeExact(ctx); err != nil {
+					return err
+				}
+				delete(active, i)
+			}
+		}
+		for _, i := range run.Visuals {
+			if active[i] != nil {
+				continue
+			}
+			v := s.Visuals[i]
+			q, err := openCompositeCursor(ctx, t, v, p.Layers[i], sources[v.AssetID], records[v.AssetID].Path, s.Width, s.Height)
+			if err != nil {
+				return err
+			}
+			active[i] = q
+		}
+		for f := run.FirstFrame; f < run.EndFrame; f++ {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			clear(canvas)
+			for _, i := range run.Visuals {
+				src, err := p.Layers[i].FrameMap.SourceAt(f)
+				if err != nil {
+					return err
+				}
+				q := active[i]
+				if err = q.advance(ctx, src); err != nil {
+					return err
+				}
+				if err = q.paint(ctx, canvas, s.Width); err != nil {
+					return err
+				}
+			}
+			if err := writeComplete(out, canvas); err != nil {
+				return err
+			}
+			done++
+			if progress != nil && (done%30 == 0 || done == s.Frames) {
+				progress("composite-reference", done, s.Frames)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	for i, q := range active {
+		if err = q.closeExact(ctx); err != nil {
+			return err
+		}
+		delete(active, i)
+	}
+	if done != s.Frames {
+		return directFail("composition ended before full project")
+	}
+	return ctx.Err()
+}
+
+func RenderCompositeVideo(ctx context.Context, t DirectTools, d timeline2.Document, records map[string]DirectAsset, o DirectOptions) (*DirectResult, error) {
+	if ctx == nil || !filepath.IsAbs(t.FFmpeg) || !filepath.IsAbs(t.FFprobe) || !filepath.IsAbs(o.JobRoot) || filepath.Clean(o.JobRoot) != o.JobRoot || o.Reserve == nil {
+		return nil, directFail("explicit private composition job ownership required")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	a, err := AdmitCompositeVideo(d, o)
+	if err != nil {
+		return nil, err
+	}
+	p := a.Composition.Timeline
+	root, err := os.Lstat(o.JobRoot)
+	if err != nil || !root.IsDir() || root.Mode()&os.ModeSymlink != 0 || (runtime.GOOS != "windows" && root.Mode().Perm()&0077 != 0) {
+		return nil, directFail("ordinary app-private composition root required")
+	}
+	release, err := o.Reserve(ctx, o.JobRoot, a.ReservedBytes)
+	if err != nil || release == nil {
+		return nil, directFail("composition storage reservation unavailable")
+	}
+	r := &DirectResult{release: release}
+	ok := false
+	defer func() {
+		if !ok {
+			if err := r.Cleanup(); err != nil && o.OnOrphan != nil {
+				o.OnOrphan(r)
+			}
+		}
+	}()
+	sources := map[string]*timeline2.Video{}
+	for _, s := range d.Sources {
+		sources[s.AssetID] = s.Video
+	}
+	prior := map[string]os.FileInfo{}
+	selected := map[string]DirectAsset{}
+	for _, id := range a.SourceIDs {
+		rec, exists := records[id]
+		if !exists || rec.Bytes < 1 || rec.Bytes > o.MaxAssetBytes {
+			return nil, directFail("composite original receipt unavailable")
+		}
+		hash, info, err := digestOrdinary(ctx, rec.Path, o.MaxAssetBytes)
+		if err != nil || hash != rec.SHA256 || info.Size() != rec.Bytes {
+			return nil, directFail("composite original changed")
+		}
+		for _, raw := range []bool{false, true} {
+			if err = t.verify(ctx, rec.Path, *sources[id], raw); err != nil {
+				return nil, fmt.Errorf("composite original evidence: %w", err)
+			}
+		}
+		prior[id], selected[id] = info, rec
+	}
+	now, err := os.Lstat(o.JobRoot)
+	if err != nil || !now.IsDir() || now.Mode()&os.ModeSymlink != 0 || !os.SameFile(root, now) {
+		return nil, directFail("composition job root changed")
+	}
+	r.dir, err = os.MkdirTemp(o.JobRoot, "composite-video-")
+	if err != nil {
+		return nil, directFail("private composition job unavailable")
+	}
+	r.dirInfo, err = os.Lstat(r.dir)
+	if err != nil {
+		_ = os.Remove(r.dir)
+		r.dir = ""
+		return nil, directFail("composition job identity unavailable")
+	}
+	reference := filepath.Join(r.dir, "intended.rgb")
+	ref, err := os.OpenFile(reference, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return nil, directFail("composition reference creation failed")
+	}
+	defer ref.Close()
+	capRef := &cappedWriter{w: ref, left: a.ReferenceBytes}
+	if err = writeCompositeReference(ctx, t, a, sources, selected, capRef, o.Progress); err != nil {
+		return nil, err
+	}
+	if capRef.n != a.ReferenceBytes {
+		return nil, directFail("composition reference byte count differs")
+	}
+	if err = ref.Sync(); err != nil {
+		return nil, err
+	}
+	if err = ref.Close(); err != nil {
+		return nil, err
+	}
+	refHash, refInfo, err := digestOrdinary(ctx, reference, a.ReferenceBytes)
+	if err != nil || refInfo.Size() != a.ReferenceBytes {
+		return nil, directFail("composition reference identity changed")
+	}
+	spool := filepath.Join(r.dir, "composite.h264")
+	f, err := os.OpenFile(spool, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	capEnc := &cappedWriter{w: f, left: o.MaxSpoolBytes - a.ReferenceBytes}
+	profile := annexProfile{}
+	guard := &annexGuard{w: capEnc, p: &profile, expected: p.Frames}
+	if err = encodeCompositeReference(ctx, t, reference, p, guard); err != nil {
+		return nil, err
+	}
+	if err = guard.finish(); err != nil {
+		return nil, err
+	}
+	if err = f.Sync(); err != nil {
+		return nil, err
+	}
+	if err = f.Close(); err != nil {
+		return nil, err
+	}
+	r.Path = filepath.Join(r.dir, "verified.mp4")
+	out, err := os.OpenFile(r.Path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return nil, err
+	}
+	defer out.Close()
+	capOut := &cappedWriter{w: out, left: o.MaxOutputBytes}
+	if err = muxDirect(ctx, t, spool, capOut, 30); err != nil {
+		return nil, err
+	}
+	if capOut.n < 1 {
+		return nil, directFail("empty composite mux")
+	}
+	if err = out.Sync(); err != nil {
+		return nil, err
+	}
+	if err = out.Close(); err != nil {
+		return nil, err
+	}
+	if err = os.Remove(spool); err != nil {
+		return nil, err
+	}
+	h, info, err := digestOrdinary(ctx, r.Path, o.MaxOutputBytes)
+	if err != nil || info.Size() != capOut.n {
+		return nil, directFail("composite output identity changed")
+	}
+	rate := p.FrameRate
+	want := timeline2.Video{Stream: 0, Codec: "h264", Width: p.Width, Height: p.Height, Color: "bt709", BitDepth: 8, PixelAspect: timeline2.Time{Numerator: 1, Denominator: 1}, TimeBase: timeline2.Time{Numerator: 1, Denominator: 30000}, DurationTicks: p.Frames * 1000, FrameCount: p.Frames, Timing: "cfr", FrameRate: &rate}
+	for _, raw := range []bool{false, true} {
+		if err = t.verify(ctx, r.Path, want, raw); err != nil {
+			return nil, fmt.Errorf("composite output clock evidence: %w", err)
+		}
+		if err = verifyCompositePixels(ctx, t, reference, r.Path, p, raw, o.Progress); err != nil {
+			return nil, err
+		}
+	}
+	for id, old := range prior {
+		rec := selected[id]
+		hash, info, err := digestOrdinary(ctx, rec.Path, o.MaxAssetBytes)
+		if err != nil || hash != rec.SHA256 || !sameFile(old, info) {
+			return nil, directFail("composite original changed during render")
+		}
+	}
+	hash, identity, err := digestOrdinary(ctx, reference, a.ReferenceBytes)
+	if err != nil || hash != refHash || !sameFile(identity, refInfo) {
+		return nil, directFail("composite reference changed during proof")
+	}
+	if err = os.Remove(reference); err != nil {
+		return nil, err
+	}
+	hash, identity, err = digestOrdinary(ctx, r.Path, o.MaxOutputBytes)
+	if err != nil || hash != h || !sameFile(info, identity) {
+		return nil, directFail("verified composite output changed")
+	}
+	if err = ctx.Err(); err != nil {
+		return nil, err
+	}
+	r.SHA256, r.Bytes, r.Frames, r.Width, r.Height, r.Rate = h, info.Size(), p.Frames, p.Width, p.Height, rate
+	ok = true
+	return r, nil
+}

@@ -49,6 +49,7 @@ type highWorkspace struct {
 	wg             sync.WaitGroup
 }
 type highState struct {
+	RenderProfile       string              `json:"renderProfile,omitempty"`
 	CaptionRenderReason string              `json:"captionRenderReason,omitempty"`
 	WorkspaceID         string              `json:"workspaceId"`
 	RevisionID          string              `json:"revisionId"`
@@ -263,6 +264,7 @@ func (h *highWorkspace) current() (highState, error) {
 	caps["captionSidecar"] = true
 	caps["styledCaptions"] = true
 	captionWhy := ""
+	renderProfile := ""
 	caps["edit"] = !h.highBusy()
 	caps["render"] = false
 	if !h.highBusy() && p.Frames > 0 && p.FrameRate.Denominator == 1 && streammedia.QualifiedDirectRate(p.FrameRate.Numerator) && p.Frames <= p.FrameRate.Numerator*300 && h.tools.FFmpeg != "" && h.tools.FFprobe != "" {
@@ -283,9 +285,27 @@ func (h *highWorkspace) current() (highState, error) {
 				captionWhy = h.active.captionRenderReason(cs, p)
 			}
 			caps["render"] = ready && captionWhy == ""
+			if caps["render"] {
+				renderProfile = "direct"
+			}
 			caps["captionBurnIn"] = caps["render"] && cs.Cues > 0
 		}
 	}
+	if !caps["render"] && !h.highBusy() && cs.Cues == 0 && !hasAudioClips(d) && h.tools.FFmpeg != "" && h.tools.FFprobe != "" {
+		if _, x := streammedia.AdmitCompositeVideo(d, h.compositeOpts(h.active, d)); x == nil {
+			ready := true
+			for _, src := range d.Sources {
+				if !h.active.Records[src.AssetID].available(src) {
+					ready = false
+				}
+			}
+			if ready {
+				caps["render"] = true
+				renderProfile = "static-composite"
+			}
+		}
+	}
+	caps["staticVideoEditing"] = !h.highBusy()
 	caps["import"] = !h.highBusy() && h.tools.FFmpeg != "" && h.tools.FFprobe != ""
 	caps["newProject"] = !h.highBusy()
 	caps["openProject"] = !h.highBusy()
@@ -305,7 +325,7 @@ func (h *highWorkspace) current() (highState, error) {
 			caps[op] = x == nil
 		}
 	}
-	return highState{WorkspaceID: head.WorkspaceID, RevisionID: head.RevisionID, ProjectTitle: h.active.Meta.Title, Head: &head, Caption: &cs, CaptionRenderReason: captionWhy, Document: &d, Plan: &p, SourceViews: h.active.views(d), Capabilities: caps}, nil
+	return highState{WorkspaceID: head.WorkspaceID, RevisionID: head.RevisionID, ProjectTitle: h.active.Meta.Title, Head: &head, Caption: &cs, CaptionRenderReason: captionWhy, RenderProfile: renderProfile, Document: &d, Plan: &p, SourceViews: h.active.views(d), Capabilities: caps}, nil
 }
 func (h *highWorkspace) pinned(o map[string]json.RawMessage) bool {
 	ws, e := str(o["workspaceId"])

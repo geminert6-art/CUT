@@ -18,6 +18,7 @@ const highRenderBytes int64 = 512 << 20
 
 type highRender struct {
 	Styled                                           *streammedia.DirectCaptionSpec
+	Composite                                        bool
 	CaptionActiveFrames                              int64
 	ID, RequestID, Workspace, Revision, State, Error string
 	CaptionPin                                       highCaptionPin
@@ -45,6 +46,7 @@ type highExportView struct {
 	Rate               timeline2.Time   `json:"frameRate"`
 	PresentedSamples   int64            `json:"presentedSamples"`
 	Audio              bool             `json:"audio"`
+	RenderProfile      string           `json:"renderProfile"`
 }
 type highRenderView struct {
 	ID          string          `json:"id"`
@@ -82,6 +84,15 @@ func (h *highWorkspace) renderOpts(p *highProject, doc timeline2.Document) strea
 		}
 		return func() {}, nil
 	}, OnOrphan: func(r *streammedia.DirectResult) { /* retained private candidate, never published */ }}, MaxPCMSpoolBytes: 512 << 20, MaxPCMDecodeSamples: 4 * timeline2.MaxSamples, MuxReserveBytes: streammedia.MinAVMuxReserve}
+}
+func (h *highWorkspace) compositeOpts(p *highProject, d timeline2.Document) streammedia.DirectOptions {
+	o := h.renderOpts(p, d).DirectOptions
+	plan, e := d.Plan()
+	if e == nil {
+		reference := plan.Frames * int64(plan.Width) * int64(plan.Height) * 3
+		o.MaxSpoolBytes = min(3<<30, max(128<<20, reference+(128<<20)))
+	}
+	return o
 }
 func hasAudioClips(d timeline2.Document) bool {
 	for _, t := range d.Tracks {
@@ -140,9 +151,24 @@ func (h *highWorkspace) startRender(w http.ResponseWriter, r *http.Request, o ma
 		fail(w, 409, "Saved timeline unavailable")
 		return
 	}
-	p, e := d.DirectCutPlan()
-	if e != nil || p.Frames > p.FrameRate.Numerator*300 || p.FrameRate.Denominator != 1 || !streammedia.QualifiedDirectRate(p.FrameRate.Numerator) {
-		fail(w, 400, "Current development renderer requires contiguous exact-rate cuts up to five minutes")
+	p, e := d.Plan()
+	if e != nil {
+		fail(w, 400, "Invalid saved timeline")
+		return
+	}
+	composite := false
+	if _, directErr := d.DirectCutPlan(); directErr != nil || (!hasAudioClips(d) && len(d.Tracks) != 1) {
+		if cp.Cues != 0 || hasAudioClips(d) {
+			fail(w, 400, "Static compositor currently supports silent uncaptioned 720p30 edits only")
+			return
+		}
+		if _, e = streammedia.AdmitCompositeVideo(d, h.compositeOpts(h.active, d)); e != nil {
+			fail(w, 400, "Current composition profile is bounded to silent 720p30, up to four layers")
+			return
+		}
+		composite = true
+	} else if p.Frames > p.FrameRate.Numerator*300 || p.FrameRate.Denominator != 1 || !streammedia.QualifiedDirectRate(p.FrameRate.Numerator) {
+		fail(w, 400, "Current direct profile supports exact integer CFR up to five minutes")
 		return
 	}
 	styled, nActive, styleErr := highStyledSpec(cp, p)
@@ -166,7 +192,7 @@ func (h *highWorkspace) startRender(w http.ResponseWriter, r *http.Request, o ma
 			fail(w, 400, "Current A/V profile requires separate stereo PCM and one contiguous exact video layer")
 			return
 		}
-	} else if len(d.Tracks) != 1 {
+	} else if !composite && len(d.Tracks) != 1 {
 		fail(w, 400, "Current silent profile requires one enabled video track")
 		return
 	}
@@ -185,7 +211,7 @@ func (h *highWorkspace) startRender(w http.ResponseWriter, r *http.Request, o ma
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	j := &highRender{ID: id, RequestID: req, Workspace: ws, Revision: rev, State: "rendering", Project: h.active, CaptionPin: cp, Styled: styled, CaptionActiveFrames: nActive, Doc: d, Records: rec, Ctx: ctx, Cancel: cancel}
+	j := &highRender{ID: id, RequestID: req, Workspace: ws, Revision: rev, State: "rendering", Project: h.active, CaptionPin: cp, Styled: styled, Composite: composite, CaptionActiveFrames: nActive, Doc: d, Records: rec, Ctx: ctx, Cancel: cancel}
 	h.renderJob = j
 	h.renderRequests[req] = j
 	h.wg.Add(1)
@@ -261,6 +287,10 @@ func (h *highWorkspace) runRender(j *highRender) {
 			out = r.DirectResult
 			samples = r.Audio.PresentedSamples
 		}
+	} else if j.Composite {
+		cp := h.compositeOpts(j.Project, j.Doc)
+		cp.Progress = o.Progress
+		out, e = streammedia.RenderCompositeVideo(ctx, t, j.Doc, j.Records, cp)
 	} else {
 		out, e = streammedia.RenderDirectVideo(ctx, t, j.Doc, j.Records, o.DirectOptions)
 	}
@@ -308,7 +338,11 @@ func (h *highWorkspace) runRender(j *highRender) {
 		j.Error = "Download receipt unavailable"
 		return
 	}
-	v := highExportView{Styled: styledProof, CaptionRevisionID: j.CaptionPin.CaptionRevisionID, CaptionTrackSHA256: j.CaptionPin.TrackSHA256, WorkspaceID: j.Workspace, RevisionID: j.Revision, DownloadURL: "/high/exports/" + id, SHA256: hash, Bytes: out.Bytes, Frames: out.Frames, Width: out.Width, Height: out.Height, Rate: out.Rate, PresentedSamples: samples, Audio: audio}
+	profile := "direct"
+	if j.Composite {
+		profile = "static-composite"
+	}
+	v := highExportView{RenderProfile: profile, Styled: styledProof, CaptionRevisionID: j.CaptionPin.CaptionRevisionID, CaptionTrackSHA256: j.CaptionPin.TrackSHA256, WorkspaceID: j.Workspace, RevisionID: j.Revision, DownloadURL: "/high/exports/" + id, SHA256: hash, Bytes: out.Bytes, Frames: out.Frames, Width: out.Width, Height: out.Height, Rate: out.Rate, PresentedSamples: samples, Audio: audio}
 	old := h.exported
 	h.exported = &highExport{token: id, result: out, info: info, view: v}
 	h.retire(old)
