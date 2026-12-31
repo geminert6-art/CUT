@@ -88,6 +88,7 @@ func startup() error {
 	port := flag.Int("port", 0, "IPv4 loopback port; zero chooses ephemeral")
 	ffmpeg := flag.String("ffmpeg", "", "explicit local FFmpeg executable (otherwise installed PATH)")
 	ffprobe := flag.String("ffprobe", "", "explicit local ffprobe executable (otherwise installed PATH)")
+	highDev := flag.Bool("high-profile-dev", false, "Opt-in separate experimental high-profile editor")
 	flag.Parse()
 	if *workspace == "" || *port < 0 || *port > 65535 || flag.NArg() != 0 {
 		return errors.New("use --workspace NEW_OR_EXISTING_DIR [--ui-dir ui] [--fixture-dir verified-demo] [--port 0]")
@@ -133,6 +134,12 @@ func startup() error {
 	h, e := newHost(st, p, tools, listener.Addr().String(), static)
 	if e != nil {
 		return e
+	}
+	if *highDev {
+		h.High, e = newHighWorkspace(filepath.Join(st.Root, "high-profile"), tools)
+		if e != nil {
+			return e
+		}
 	}
 	h.Stop = cancel
 	defer h.close()

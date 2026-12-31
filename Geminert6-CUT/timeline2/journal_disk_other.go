@@ -1,4 +1,4 @@
-//go:build !go1.25 || !linux || (android && !amd64 && !arm64)
+//go:build !go1.25 || (!linux && !windows) || (android && !amd64 && !arm64) || (windows && !amd64 && !arm64)
 
 package timeline2
 

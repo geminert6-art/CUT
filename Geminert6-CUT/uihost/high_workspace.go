@@ -1,0 +1,426 @@
+package main
+
+// Experimental high-profile project collection, deliberately separate from R0.
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"github.com/geminert6-art/cut/timeline"
+	"github.com/geminert6-art/cut/timeline2"
+	"io"
+	"mime"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+)
+
+const highMarker = "CUT high-profile private collection v2\n"
+
+type highMeta struct {
+	ID        string `json:"workspaceId"`
+	ProjectID string `json:"projectId"`
+	Title     string `json:"title"`
+}
+type highProject struct {
+	Meta highMeta
+	Dir  string
+	J    *timeline2.Journal
+}
+type highWorkspace struct {
+	mu       sync.Mutex
+	root     string
+	identity os.FileInfo
+	active   *highProject
+	closing  bool
+	tools    mediaTools
+}
+type highState struct {
+	WorkspaceID  string              `json:"workspaceId"`
+	RevisionID   string              `json:"revisionId"`
+	ProjectTitle string              `json:"projectTitle"`
+	Head         *timeline2.Head     `json:"head,omitempty"`
+	Document     *timeline2.Document `json:"document,omitempty"`
+	Plan         *timeline2.Plan     `json:"plan,omitempty"`
+	Capabilities map[string]bool     `json:"capabilities"`
+}
+
+func newHighWorkspace(path string, t mediaTools) (*highWorkspace, error) {
+	if runtime.GOOS != "linux" {
+		return nil, errors.New("Development high-profile host is not native qualified")
+	}
+	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return nil, errors.New("Private collection path required")
+	}
+	if e := os.Mkdir(path, 0700); e == nil {
+		if e = writeNew(filepath.Join(path, "FORMAT"), []byte(highMarker)); e != nil {
+			return nil, e
+		}
+		if e = os.Mkdir(filepath.Join(path, "projects"), 0700); e != nil {
+			return nil, e
+		}
+		if e = syncDir(path); e != nil {
+			return nil, e
+		}
+		if e = syncDir(filepath.Dir(path)); e != nil {
+			return nil, e
+		}
+	} else if !os.IsExist(e) {
+		return nil, e
+	}
+	if e := ordinaryDir(path); e != nil {
+		return nil, e
+	}
+	if e := ordinaryDir(filepath.Join(path, "projects")); e != nil {
+		return nil, e
+	}
+	b, e := readFileBounded(filepath.Join(path, "FORMAT"), 128)
+	if e != nil || string(b) != highMarker {
+		return nil, errors.New("High-profile collection marker differs")
+	}
+	i, e := os.Lstat(path)
+	if e != nil {
+		return nil, e
+	}
+	return &highWorkspace{root: path, identity: i, tools: t}, nil
+}
+func (h *highWorkspace) check() error {
+	if h.closing {
+		return errors.New("Collection closing")
+	}
+	i, e := os.Lstat(h.root)
+	if e != nil || !i.IsDir() || i.Mode()&os.ModeSymlink != 0 || !os.SameFile(i, h.identity) || i.Mode().Perm()&0077 != 0 {
+		return errors.New("Collection identity changed")
+	}
+	return ordinaryDir(filepath.Join(h.root, "projects"))
+}
+func (h *highWorkspace) close() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.closing = true
+	if h.active != nil {
+		_ = h.active.J.Close()
+		h.active = nil
+	}
+}
+func (h *highWorkspace) readMeta(id string) (highMeta, string, error) {
+	var m highMeta
+	if !assetID.MatchString(id) {
+		return m, "", errors.New("Invalid ID")
+	}
+	if e := h.check(); e != nil {
+		return m, "", e
+	}
+	dir := filepath.Join(h.root, "projects", id)
+	if e := ordinaryDir(dir); e != nil {
+		return m, "", e
+	}
+	b, e := readFileBounded(filepath.Join(dir, "project.json"), maxReceipt)
+	if e != nil {
+		return m, "", e
+	}
+	if e = strictStruct(b, &m); e != nil || m.ID != id || !assetID.MatchString(m.ProjectID) || label(m.Title) != m.Title {
+		return highMeta{}, "", errors.New("Project receipt differs")
+	}
+	if e = ordinaryDir(filepath.Join(dir, "assets")); e != nil {
+		return highMeta{}, "", e
+	}
+	return m, dir, nil
+}
+func (h *highWorkspace) list() ([]highMeta, error) {
+	if e := h.check(); e != nil {
+		return nil, e
+	}
+	entries, e := os.ReadDir(filepath.Join(h.root, "projects"))
+	if e != nil {
+		return nil, e
+	}
+	if len(entries) > maxProjects {
+		return nil, errors.New("Project limit exceeded")
+	}
+	out := []highMeta{}
+	for _, v := range entries {
+		if !v.IsDir() || !assetID.MatchString(v.Name()) {
+			continue
+		}
+		m, _, e := h.readMeta(v.Name())
+		if e == nil {
+			out = append(out, m)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+func (h *highWorkspace) load(ctx context.Context, id string) (*highProject, error) {
+	m, dir, e := h.readMeta(id)
+	if e != nil {
+		return nil, e
+	}
+	j, e := timeline2.OpenJournal(ctx, filepath.Join(dir, "journal"))
+	if e != nil {
+		return nil, e
+	}
+	head, e := j.Head()
+	if e != nil || head.WorkspaceID != m.ID || head.ProjectID != m.ProjectID || ctx.Err() != nil {
+		j.Close()
+		return nil, errors.New("Invalid saved project identity")
+	}
+	return &highProject{m, dir, j}, nil
+}
+func (h *highWorkspace) activate(p *highProject) {
+	old := h.active
+	h.active = p
+	if old != nil {
+		_ = old.J.Close()
+	}
+}
+func (h *highWorkspace) current() (highState, error) {
+	caps := map[string]bool{"newProject": true, "openProject": true, "edit": false, "undo": false, "redo": false, "import": false, "render": false, "preview": false, "styledCaptions": false}
+	s := highState{Capabilities: caps}
+	if e := h.check(); e != nil {
+		return s, e
+	}
+	if h.active == nil {
+		return s, nil
+	}
+	head, e := h.active.J.Head()
+	if e != nil {
+		return s, e
+	}
+	d, e := timeline2.Parse(head.Timeline)
+	if e != nil {
+		return s, e
+	}
+	p, e := d.Plan()
+	if e != nil {
+		return s, e
+	}
+	caps["edit"] = true
+	caps["undo"] = head.CanUndo
+	caps["redo"] = head.CanRedo
+	return highState{WorkspaceID: head.WorkspaceID, RevisionID: head.RevisionID, ProjectTitle: h.active.Meta.Title, Head: &head, Document: &d, Plan: &p, Capabilities: caps}, nil
+}
+func (h *highWorkspace) pinned(o map[string]json.RawMessage) bool {
+	ws, e := str(o["workspaceId"])
+	if e != nil {
+		return false
+	}
+	rev, e := str(o["revisionId"])
+	if e != nil {
+		return false
+	}
+	if h.active == nil {
+		return ws == "" && rev == ""
+	}
+	head, e := h.active.J.Head()
+	return e == nil && ws == head.WorkspaceID && rev == head.RevisionID
+}
+func highReadObject(w http.ResponseWriter, r *http.Request) (map[string]json.RawMessage, error) {
+	if len(r.Header.Values("Content-Type")) != 1 {
+		return nil, errors.New("one JSON content type required")
+	}
+	k, p, e := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if e != nil || k != "application/json" || (len(p) > 0 && (len(p) != 1 || !strings.EqualFold(p["charset"], "utf-8"))) {
+		return nil, errors.New("JSON required")
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, timeline2.MaxCommand+4096)
+	defer r.Body.Close()
+	b, e := io.ReadAll(r.Body)
+	if e != nil {
+		return nil, e
+	}
+	return object(b)
+}
+func (h *highWorkspace) respond(w http.ResponseWriter) {
+	s, e := h.current()
+	if e != nil {
+		fail(w, 409, "Saved workspace needs reopening")
+		return
+	}
+	jsonBody(w, 200, s)
+}
+func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if e := h.check(); e != nil {
+		fail(w, 409, "High-profile collection unavailable")
+		return
+	}
+	path := r.URL.Path
+	if r.Method == "GET" {
+		switch path {
+		case "/api/high/state":
+			h.respond(w)
+			return
+		case "/api/high/projects":
+			v, e := h.list()
+			if e != nil {
+				fail(w, 409, "Project list unavailable")
+				return
+			}
+			id := ""
+			if h.active != nil {
+				id = h.active.Meta.ID
+			}
+			jsonBody(w, 200, map[string]any{"projects": v, "activeWorkspaceId": id})
+			return
+		default:
+			fail(w, 404, "Unknown high-profile route")
+			return
+		}
+	}
+	if r.Method != "POST" {
+		fail(w, 404, "Unknown operation")
+		return
+	}
+	o, e := highReadObject(w, r)
+	if e != nil {
+		fail(w, 400, "Invalid bounded JSON command")
+		return
+	}
+	if path == "/api/high/reopen" {
+		if !fields(o, "workspaceId") || h.active == nil {
+			fail(w, 400, "Exact active workspace required")
+			return
+		}
+		id, e := str(o["workspaceId"])
+		if e != nil || id != h.active.Meta.ID {
+			fail(w, 409, "Workspace differs")
+			return
+		}
+		p, e := h.load(r.Context(), id)
+		if e != nil {
+			fail(w, 409, "Saved workspace requires review")
+			return
+		}
+		h.activate(p)
+		h.respond(w)
+		return
+	}
+	if !h.pinned(o) {
+		fail(w, 409, "Workspace revision changed; refresh and review")
+		return
+	}
+	switch path {
+	case "/api/high/new":
+		if !fields(o, "workspaceId", "revisionId", "title", "output", "duration") {
+			fail(w, 400, "Invalid new project")
+			return
+		}
+		name, e := str(o["title"])
+		if e != nil {
+			fail(w, 400, "Invalid title")
+			return
+		}
+		var f timeline2.Output
+		var duration timeline2.Time
+		if strictStruct(o["output"], &f) != nil || strictStruct(o["duration"], &duration) != nil {
+			fail(w, 400, "Invalid profile")
+			return
+		}
+		d := timeline2.Document{SchemaMajor: 2, Profile: timeline2.Profile, Output: f, Duration: duration, Sources: []timeline2.Source{}, Tracks: []timeline2.Track{}, Transitions: []timeline2.Transition{}}
+		if e = d.Validate(); e != nil {
+			fail(w, 400, "Unqualified editorial profile")
+			return
+		}
+		entries, e := os.ReadDir(filepath.Join(h.root, "projects"))
+		if e != nil || len(entries) >= maxProjects {
+			fail(w, 409, "Project limit")
+			return
+		}
+		id, e := timeline.NewID()
+		if e != nil {
+			fail(w, 500, "Project ID unavailable")
+			return
+		}
+		pid, e := timeline.NewID()
+		if e != nil {
+			fail(w, 500, "Project ID unavailable")
+			return
+		}
+		m := highMeta{ID: id, ProjectID: pid, Title: label(name)}
+		dir := filepath.Join(h.root, "projects", id)
+		if e = os.Mkdir(dir, 0700); e != nil {
+			fail(w, 409, "Private project creation failed")
+			return
+		}
+		b, _ := json.Marshal(m)
+		if e = os.Mkdir(filepath.Join(dir, "assets"), 0700); e != nil {
+			fail(w, 409, "Private project creation failed")
+			return
+		}
+		if e = writeNew(filepath.Join(dir, "project.json"), b); e != nil {
+			fail(w, 409, "Private project creation failed")
+			return
+		}
+		j, e := timeline2.InitJournal(r.Context(), filepath.Join(dir, "journal"), pid, id, d)
+		if e != nil {
+			fail(w, 409, "Journal creation uncertain; retained for review")
+			return
+		}
+		if e = syncDir(dir); e == nil {
+			e = syncDir(filepath.Dir(dir))
+		}
+		if e != nil || r.Context().Err() != nil {
+			j.Close()
+			fail(w, 409, "Created project retained; reopen to review")
+			return
+		}
+		h.activate(&highProject{m, dir, j})
+		h.respond(w)
+	case "/api/high/open":
+		if !fields(o, "workspaceId", "revisionId", "targetWorkspaceId") {
+			fail(w, 400, "Invalid open")
+			return
+		}
+		id, e := str(o["targetWorkspaceId"])
+		if e != nil {
+			fail(w, 400, "Invalid workspace")
+			return
+		}
+		p, e := h.load(r.Context(), id)
+		if e != nil {
+			fail(w, 409, "Saved workspace unavailable")
+			return
+		}
+		h.activate(p)
+		h.respond(w)
+	case "/api/high/edit":
+		if h.active == nil || !fields(o, "workspaceId", "revisionId", "command") {
+			fail(w, 400, "Invalid edit")
+			return
+		}
+		c, e := timeline2.ParseCommand(o["command"])
+		if e != nil || c.Op == "add-source" {
+			fail(w, 400, "Unsupported command; source receipts require verified import")
+			return
+		}
+		rev, _ := str(o["revisionId"])
+		if _, e = h.active.J.Apply(r.Context(), rev, c); e != nil {
+			fail(w, 409, "Edit refused; saved workspace unchanged or needs reopening")
+			return
+		}
+		h.respond(w)
+	case "/api/high/undo", "/api/high/redo":
+		if h.active == nil || !fields(o, "workspaceId", "revisionId") {
+			fail(w, 400, "Invalid history request")
+			return
+		}
+		rev, _ := str(o["revisionId"])
+		if path == "/api/high/undo" {
+			_, e = h.active.J.Undo(r.Context(), rev)
+		} else {
+			_, e = h.active.J.Redo(r.Context(), rev)
+		}
+		if e != nil {
+			fail(w, 409, "History operation refused")
+			return
+		}
+		h.respond(w)
+	default:
+		fail(w, 404, "Unknown high-profile operation")
+	}
+}

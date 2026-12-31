@@ -77,6 +77,7 @@ type exportValue struct {
 	result exportResult
 }
 type host struct {
+	High                                            *highWorkspace
 	mu                                              sync.Mutex
 	Store                                           *store
 	Project                                         *project
@@ -275,6 +276,9 @@ func (h *host) authenticated(r *http.Request) bool {
 	return e == nil && equal(c.Value, h.session)
 }
 func (h *host) close() {
+	if h.High != nil {
+		h.High.close()
+	}
 	h.mu.Lock()
 	v := h.exported
 	h.exported = nil
@@ -355,6 +359,12 @@ func (h *host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case strings.HasPrefix(r.URL.Path, "/api/high/"):
+		if h.High == nil {
+			fail(w, 404, "High-profile development editor unavailable")
+			return
+		}
+		h.High.request(w, r)
 	case r.Method == "GET" && r.URL.Path == "/api/state":
 		h.mu.Lock()
 		s, e := h.current()
