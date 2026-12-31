@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/geminert6-art/cut/stillmedia"
 	"github.com/geminert6-art/cut/streammedia"
 	"github.com/geminert6-art/cut/timeline"
 	"github.com/geminert6-art/cut/timeline2"
@@ -139,12 +140,12 @@ func (h *highWorkspace) startImport(w http.ResponseWriter, r *http.Request, o ma
 	kind, d := str(o["kind"])
 	name, f := str(o["label"])
 	size, g := num(o["bytes"])
-	if a != nil || b != nil || c != nil || d != nil || f != nil || g != nil || !assetID.MatchString(req) || !assetID.MatchString(ws) || !assetID.MatchString(rev) || (kind != "video" && kind != "audio" && kind != "audio-normalized" && kind != "video-normalized" && kind != "video-normalized-confirm") || size < 1 || size > highMaxAsset {
+	if a != nil || b != nil || c != nil || d != nil || f != nil || g != nil || !assetID.MatchString(req) || !assetID.MatchString(ws) || !assetID.MatchString(rev) || (kind != "video" && kind != "audio" && kind != "audio-normalized" && kind != "video-normalized" && kind != "video-normalized-confirm" && kind != "image") || size < 1 || size > highMaxAsset || (kind == "image" && size > stillmedia.MaxBytes) {
 		fail(w, 400, "Invalid source receipt or byte ceiling")
 		return
 	}
 	name = label(name)
-	if h.native != nil && (kind == "audio-normalized" || kind == "video-normalized" || kind == "video-normalized-confirm" || h.tools.FFprobe == "" || h.tools.FFmpeg == "") {
+	if h.native != nil && (kind == "image" || kind == "audio-normalized" || kind == "video-normalized" || kind == "video-normalized-confirm" || h.tools.FFprobe == "" || h.tools.FFmpeg == "") {
 		fail(w, 409, "Native qualification currently accepts only exact video or PCM original imports")
 		return
 	}
@@ -337,9 +338,28 @@ func (h *highWorkspace) verifyImport(j *highImport) {
 	src := timeline2.Source{AssetID: j.AssetID}
 	var pcm *streammedia.PCMEvidence
 	var norm *highNormalized
+	var stillProof *stillmedia.Info
 	if e == nil && i.Size() == j.Total {
 		t := streammedia.DirectTools{FFmpeg: h.tools.FFmpeg, FFprobe: h.tools.FFprobe}
-		if j.Kind == "video" {
+		if j.Kind == "image" {
+			raw, x := readFileBounded(path, stillmedia.MaxBytes)
+			e = x
+			if e == nil {
+				im, x := stillmedia.DecodeContext(ctx, raw)
+				e = x
+				if e == nil {
+					info := im.Info()
+					if info.SHA256 != hash {
+						e = errors.New("still source changed")
+					} else {
+						src, e = timeline2.NewStillSource(j.AssetID, timeline2.Still{Format: info.Format, Width: info.Width, Height: info.Height, HasAlpha: info.HasAlpha})
+						if e == nil {
+							stillProof = &info
+						}
+					}
+				}
+			}
+		} else if j.Kind == "video" {
 			v, x := streammedia.DiscoverDirectVideo(ctx, t.FFprobe, path, timeline2.MaxFrames)
 			e = x
 			if e == nil {
@@ -397,7 +417,7 @@ func (h *highWorkspace) verifyImport(j *highImport) {
 			e = ce
 		}
 	}
-	if e == nil && j.native == nil {
+	if e == nil && j.native == nil && src.Still == nil {
 		proxyFiles, e = h.prepareProxy(j, src, pcm, hash, norm)
 	}
 	h.mu.Lock()
@@ -415,7 +435,7 @@ func (h *highWorkspace) verifyImport(j *highImport) {
 		h.finishImport(j, "failed", "Saved workspace changed")
 		return
 	}
-	receipt := highReceipt{Format: highReceiptFormat, Label: j.Label, Source: src, SHA256: hash, Bytes: j.Total, PCM: pcm, Normalized: norm}
+	receipt := highReceipt{Format: highReceiptFormat, Label: j.Label, Source: src, SHA256: hash, Bytes: j.Total, PCM: pcm, Normalized: norm, StillProof: stillProof}
 	b, x := json.Marshal(receipt)
 	if x != nil {
 		h.finishImport(j, "failed", "Receipt serialization failed")

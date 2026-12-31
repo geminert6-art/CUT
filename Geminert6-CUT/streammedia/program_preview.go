@@ -44,11 +44,13 @@ type ProgramPreviewOptions struct {
 // verified original bytes and an exact source frame index. No path is exposed.
 // Transparent and offscreen intervals still retain their source proof.
 type ProgramPreviewLayer struct {
-	ClipID       string `json:"clipId"`
-	AssetID      string `json:"assetId"`
-	SourceFrame  int64  `json:"sourceFrame"`
-	SourceSHA256 string `json:"sourceSha256"`
-	SourceBytes  int64  `json:"sourceBytes"`
+	ClipID             string `json:"clipId"`
+	AssetID            string `json:"assetId"`
+	SourceFrame        int64  `json:"sourceFrame"`
+	SourceSHA256       string `json:"sourceSha256"`
+	SourceBytes        int64  `json:"sourceBytes"`
+	Still              bool   `json:"still,omitempty"`
+	LogicalHoldOrdinal int64  `json:"logicalHoldOrdinal,omitempty"`
 }
 
 type ProgramPreviewResult struct {
@@ -75,6 +77,7 @@ type previewLayer struct {
 	geometry timeline2.LayerGeometry
 	pipeline timeline2.PixelPipeline
 	grade    *colorlut.Grade
+	still    *timeline2.Still
 }
 
 func previewHash(p []byte) string { s := sha256.Sum256(p); return hex.EncodeToString(s[:]) }
@@ -126,7 +129,7 @@ func PreviewProgramFrame(ctx context.Context, t DirectTools, d timeline2.Documen
 	if e != nil {
 		return nil, e
 	}
-	plan, e := d.PrepareTransitionComposition()
+	plan, e := d.PrepareStillComposition()
 	if e != nil {
 		return nil, e
 	}
@@ -167,7 +170,14 @@ func PreviewProgramFrame(ctx context.Context, t DirectTools, d timeline2.Documen
 	for _, i := range stack {
 		x, s := p.Visuals[i], sources[p.Visuals[i].AssetID]
 		v := s.Video
-		if v == nil || s.Audio != nil || v.Stream != 0 || x.VideoStream != 0 || v.Rotation != 0 || v.FirstPTSTicks != 0 || v.FrameRate == nil || v.FrameRate.Denominator != 1 || !QualifiedDirectRate(v.FrameRate.Numerator) || v.Codec != "h264" || v.Color != "bt709" || v.BitDepth != 8 || v.Timing != "cfr" || v.PTSIndex != nil {
+		if s.Still != nil {
+			desc, e := s.VisualDescriptor()
+			if e != nil {
+				return nil, e
+			}
+			v = &desc
+		}
+		if s.Still == nil && (v == nil || s.Audio != nil || v.Stream != 0 || x.VideoStream != 0 || v.Rotation != 0 || v.FirstPTSTicks != 0 || v.FrameRate == nil || v.FrameRate.Denominator != 1 || !QualifiedDirectRate(v.FrameRate.Numerator) || v.Codec != "h264" || v.Color != "bt709" || v.BitDepth != 8 || v.Timing != "cfr" || v.PTSIndex != nil) {
 			return nil, directFail("active preview source is not qualified zero-origin unrotated video-only SDR H264")
 		}
 		rec, ok := records[x.AssetID]
@@ -177,10 +187,13 @@ func PreviewProgramFrame(ctx context.Context, t DirectTools, d timeline2.Documen
 		// Two full verification decodes per distinct asset plus at most one
 		// full decode for each active interval. A trim may still scan to EOF.
 		frames := v.FrameCount
+		if s.Still != nil {
+			frames = 1
+		}
 		if !seen[x.AssetID] {
 			seen[x.AssetID] = true
 			sourceBytes += rec.Bytes
-			frames += 2 * v.FrameCount
+			frames += 2 * frames
 		}
 		r.DecodeFrames += frames
 		decodePixels += frames * int64(v.Width) * int64(v.Height)
@@ -208,8 +221,14 @@ func PreviewProgramFrame(ctx context.Context, t DirectTools, d timeline2.Documen
 				}
 			}
 		}
-		layers = append(layers, previewLayer{f, i, v, rec, g, pix, grade})
-		r.Layers = append(r.Layers, ProgramPreviewLayer{ClipID: x.ClipID, AssetID: x.AssetID, SourceFrame: f, SourceSHA256: rec.SHA256, SourceBytes: rec.Bytes})
+		layers = append(layers, previewLayer{ordinal: f, index: i, video: v, record: rec, geometry: g, pipeline: pix, grade: grade, still: s.Still})
+		proof := ProgramPreviewLayer{ClipID: x.ClipID, AssetID: x.AssetID, SourceFrame: f, SourceSHA256: rec.SHA256, SourceBytes: rec.Bytes}
+		if s.Still != nil {
+			proof.Still = true
+			proof.LogicalHoldOrdinal = f
+			proof.SourceFrame = 0
+		}
+		r.Layers = append(r.Layers, proof)
 	}
 	captions, e := admitPreviewCaptions(d, p, o.StyledCaptions)
 	if e != nil {
@@ -232,12 +251,18 @@ func PreviewProgramFrame(ctx context.Context, t DirectTools, d timeline2.Documen
 		if e != nil || hash != l.record.SHA256 || info.Size() != l.record.Bytes {
 			return nil, directFail("preview original digest or identity changed")
 		}
-		for _, raw := range []bool{false, true} {
-			if e = t.verify(ctx, l.record.Path, *l.video, raw); e != nil {
-				if ctx.Err() != nil {
-					return nil, ctx.Err()
+		if l.still != nil {
+			if _, e = DecodeSelectedStill(ctx, l.record, *l.still); e != nil {
+				return nil, e
+			}
+		} else {
+			for _, raw := range []bool{false, true} {
+				if e = t.verify(ctx, l.record.Path, *l.video, raw); e != nil {
+					if ctx.Err() != nil {
+						return nil, ctx.Err()
+					}
+					return nil, fmt.Errorf("preview actual source clock proof: %w", e)
 				}
-				return nil, fmt.Errorf("preview actual source clock proof: %w", e)
 			}
 		}
 		prior[id] = info
@@ -250,6 +275,18 @@ func PreviewProgramFrame(ctx context.Context, t DirectTools, d timeline2.Documen
 	load := func(q *compositeCursor, l previewLayer) error {
 		if e := ctx.Err(); e != nil {
 			return e
+		}
+		q.still = nil
+		if l.still != nil {
+			im, e := DecodeSelectedStill(ctx, l.record, *l.still)
+			if e != nil {
+				return e
+			}
+			q.still = im
+			q.sw, q.sh = l.video.Width, l.video.Height
+			q.grade = l.grade
+			q.geometryReady = false
+			return q.pose(ctx, l.geometry, l.pipeline)
 		}
 		n := l.video.Width * l.video.Height * 3
 		if cap(q.pix) < n {

@@ -68,6 +68,14 @@ func (c Command) Bytes() ([]byte, error) {
 	if c.Name != "" && !validLabel(c.Name) {
 		return nil, bad("command label")
 	}
+	if c.Source != nil && c.Source.Still != nil {
+		if !uuid.MatchString(c.Source.AssetID) {
+			return nil, bad("invalid still asset identity")
+		}
+		if _, err := c.Source.VisualDescriptor(); err != nil {
+			return nil, err
+		}
+	}
 	if c.Transition != nil {
 		if err := validateTransition(*c.Transition); err != nil {
 			return nil, err

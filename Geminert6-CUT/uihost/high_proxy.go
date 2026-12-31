@@ -7,6 +7,8 @@ import (
 	"errors"
 	"github.com/geminert6-art/cut/streammedia"
 	"github.com/geminert6-art/cut/timeline2"
+	"image"
+	"image/png"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -143,6 +145,57 @@ func (h *highWorkspace) serveProxy(w http.ResponseWriter, r *http.Request) {
 	if !found || a == nil {
 		h.mu.Unlock()
 		fail(w, 404, "Verified source preview unavailable")
+		return
+	}
+	if src.Still != nil {
+		if !a.available(src) {
+			h.mu.Unlock()
+			fail(w, 404, "Verified still source changed")
+			return
+		}
+		asset := a.renderAsset()
+		meta := *src.Still
+		h.wg.Add(1)
+		h.mu.Unlock()
+		defer h.wg.Done()
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		im, e := streammedia.DecodeSelectedStill(ctx, asset, meta)
+		if e != nil {
+			fail(w, 404, "Verified still source unavailable")
+			return
+		}
+		width, height := meta.Width, meta.Height
+		if width > 960 {
+			height = max(1, (height*960+width/2)/width)
+			width = 960
+		}
+		if height > 960 {
+			width = max(1, (width*960+height/2)/height)
+			height = 960
+		}
+		img := image.NewNRGBA(image.Rect(0, 0, width, height))
+		for y := 0; y < height; y++ {
+			if ctx.Err() != nil {
+				return
+			}
+			for x := 0; x < width; x++ {
+				p, ok := im.Pixel(x*meta.Width/width, y*meta.Height/height)
+				if !ok {
+					fail(w, 404, "Still preview geometry differs")
+					return
+				}
+				img.SetNRGBA(x, y, p)
+			}
+		}
+		var buf bytes.Buffer
+		if e = png.Encode(&buf, img); e != nil || buf.Len() > 8<<20 {
+			fail(w, 404, "Still preview unavailable")
+			return
+		}
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Content-Disposition", "inline")
+		w.Write(buf.Bytes())
 		return
 	}
 	v := a.proxyView(src)

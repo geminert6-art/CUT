@@ -29,11 +29,16 @@ type DirectAVOptions struct {
 	// requires every selected source to pass the fixed-header WAV proof.
 	// The default reserves raw fallback space even if a canonical source is used.
 	CanonicalPCMOnly bool
+	// Explicit no-mixed-PCM-spool path; canonical-only and two deterministic
+	// mix passes are mandatory. Legacy callers retain the previous renderer.
+	StreamMixedPCM  bool
+	MaxMixWorkPairs int64
 }
 type DirectAVResult struct {
 	*DirectResult
 	DirectAVProof
-	Mix *MixEvidence
+	Mix         *MixEvidence
+	StreamedPCM bool
 }
 type DirectAVAdmission struct {
 	Plan                                                             timeline2.Plan
@@ -42,6 +47,7 @@ type DirectAVAdmission struct {
 	PCMSpoolBytes, PCMDecodeSamples, VideoDecodeFrames, ReserveBytes int64
 	VideoReserveBytes                                                int64
 	Composite                                                        bool
+	MixWorkPairs                                                     int64
 }
 
 func AdmitDirectAV(d timeline2.Document, o DirectAVOptions) (DirectAVAdmission, error) {
@@ -84,7 +90,7 @@ func AdmitDirectAV(d timeline2.Document, o DirectAVOptions) (DirectAVAdmission, 
 			vd.Tracks = append(vd.Tracks, tr)
 			for _, c := range tr.Clips {
 				v := src[c.AssetID]
-				if v.Video == nil || v.Audio != nil || v.Video.Stream != 0 {
+				if v.Audio != nil || (v.Video == nil && v.Still == nil) || (v.Video != nil && v.Video.Stream != 0) {
 					return z, audioFail("video-only selected source required")
 				}
 				vs[c.AssetID] = true
@@ -97,6 +103,18 @@ func AdmitDirectAV(d timeline2.Document, o DirectAVOptions) (DirectAVAdmission, 
 		return z, audioFail("explicit video and audio clips required")
 	}
 	pcmBytes := p.Samples * 4
+	var mixWork int64
+	if o.StreamMixedPCM {
+		if !o.CanonicalPCMOnly {
+			return z, audioFail("streamed mix requires explicit canonical-only audio sources")
+		}
+		m, e := AdmitStreamedAVPCM(p, StreamedAVPCMOptions{MaxOutputBytes: o.MaxOutputBytes, MaxMixWorkPairs: o.MaxMixWorkPairs})
+		if e != nil {
+			return z, e
+		}
+		mixWork = m.MixWorkPairs
+		pcmBytes = 0
+	}
 	pad := (1024 - p.Samples%1024) % 1024
 	pcmWork := 2*(p.Samples+pad) + 1024
 	for _, a := range p.Audio {
@@ -176,12 +194,12 @@ func AdmitDirectAV(d timeline2.Document, o DirectAVOptions) (DirectAVAdmission, 
 	}
 	var reserved int64
 	for _, n := range []int64{videoReserve, o.MaxOutputBytes, pcmBytes, o.MuxReserveBytes} {
-		if n < 1 || reserved > math.MaxInt64-n {
+		if n < 0 || reserved > math.MaxInt64-n {
 			return z, audioFail("A/V reservation arithmetic overflow")
 		}
 		reserved += n
 	}
-	return DirectAVAdmission{Plan: p, Video: vd, AudioSources: asList, PCMSpoolBytes: pcmBytes, PCMDecodeSamples: pcmWork, VideoDecodeFrames: work, ReserveBytes: reserved, VideoReserveBytes: videoReserve, Composite: composite}, nil
+	return DirectAVAdmission{Plan: p, Video: vd, AudioSources: asList, PCMSpoolBytes: pcmBytes, PCMDecodeSamples: pcmWork, VideoDecodeFrames: work, ReserveBytes: reserved, VideoReserveBytes: videoReserve, Composite: composite, MixWorkPairs: mixWork}, nil
 }
 
 func RenderDirectAV(ctx context.Context, t DirectTools, d timeline2.Document, records map[string]DirectAsset, o DirectAVOptions) (*DirectAVResult, error) {
@@ -325,78 +343,102 @@ func RenderDirectAV(ctx context.Context, t DirectTools, d timeline2.Document, re
 		return nil, e
 	}
 	mix := filepath.Join(r.dir, "mixed.pcm")
-	f, e := os.OpenFile(mix, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if e != nil {
-		return nil, e
-	}
-	defer f.Close()
-	cw := &cappedWriter{w: f, left: p.Samples * 4}
-	mixEvidence, e := MixPCM(ctx, p, func(c context.Context, s timeline2.AudioInterval) (io.ReadCloser, error) {
-		x, ok := spools[s.AssetID]
-		if !ok {
-			return nil, audioFail("verified selected PCM unavailable")
+	var mixEvidence MixEvidence
+	var pcm PCMEvidence
+	var proof DirectAVProof
+	var h string
+	var info, mi os.FileInfo
+	if o.StreamMixedPCM {
+		r.Path = filepath.Join(r.dir, "verified.mp4")
+		progress("stream-encode-replay-audio", 0, p.Samples)
+		candidate, e := RenderStreamedAVPCM(ctx, t, p, video, func(c context.Context, s timeline2.AudioInterval) (io.ReadCloser, error) {
+			x, ok := spools[s.AssetID]
+			if !ok {
+				return nil, audioFail("canonical source unavailable")
+			}
+			return x.Slice(c, s)
+		}, r.Path, StreamedAVPCMOptions{MaxOutputBytes: o.MaxOutputBytes, MaxMixWorkPairs: o.MaxMixWorkPairs})
+		if e != nil || candidate == nil {
+			return nil, e
 		}
-		return x.Slice(c, s)
-	}, cw)
-	pcm := mixEvidence.PCMEvidence
-	if e != nil {
-		return nil, e
-	}
-	if cw.n != pcm.Bytes || pcm.Bytes != p.Samples*4 {
-		return nil, audioFail("mixed PCM count differs")
-	}
-	if e = f.Sync(); e != nil {
-		return nil, e
-	}
-	if e = f.Close(); e != nil {
-		return nil, e
-	}
-	mh, mi, e := digestOrdinary(ctx, mix, p.Samples*4)
-	if e != nil || mh != pcm.SHA256 || mi.Size() != pcm.Bytes {
-		return nil, audioFail("mixed PCM receipt differs")
-	}
-	progress("splice-audio", p.Samples, p.Samples)
-	if e = ctx.Err(); e != nil {
-		return nil, e
-	}
-	if e = stable(); e != nil {
-		return nil, e
-	}
-	r.Path = filepath.Join(r.dir, "verified.mp4")
-	if e = muxDirectPCM(ctx, t, video.Path, mix, r.Path, p.FrameRate.Numerator, o.MaxOutputBytes); e != nil {
-		return nil, e
-	}
-	i, e := os.Lstat(r.Path)
-	if e != nil || !i.Mode().IsRegular() || i.Size() < 1 || i.Size() > o.MaxOutputBytes {
-		return nil, audioFail("final candidate byte ceiling exceeded")
-	}
-	of, e := os.OpenFile(r.Path, os.O_RDWR, 0)
-	if e != nil {
-		return nil, e
-	}
-	oi, e := of.Stat()
-	if e != nil || !sameFile(oi, i) {
-		of.Close()
-		return nil, audioFail("candidate identity changed")
-	}
-	e = of.Sync()
-	ce := of.Close()
-	if e != nil {
-		return nil, e
-	}
-	if ce != nil {
-		return nil, ce
-	}
-	progress("verify-final-av", 0, 1)
-	if e = ctx.Err(); e != nil {
-		return nil, e
-	}
-	if e = stable(); e != nil {
-		return nil, e
-	}
-	proof, h, info, e := verifyFinalDirectAV(ctx, t, p, video, mix, pcm, r.Path, o.MaxOutputBytes, p.Samples*4)
-	if e != nil {
-		return nil, e
+		mixEvidence, proof, h, info = candidate.Mix, candidate.Proof, candidate.SHA256, candidate.Identity
+		pcm = mixEvidence.PCMEvidence
+		progress("stream-encode-replay-audio", p.Samples, p.Samples)
+	} else {
+		f, e := os.OpenFile(mix, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if e != nil {
+			return nil, e
+		}
+		defer f.Close()
+		cw := &cappedWriter{w: f, left: p.Samples * 4}
+		mixEvidence, e = MixPCM(ctx, p, func(c context.Context, s timeline2.AudioInterval) (io.ReadCloser, error) {
+			x, ok := spools[s.AssetID]
+			if !ok {
+				return nil, audioFail("verified selected PCM unavailable")
+			}
+			return x.Slice(c, s)
+		}, cw)
+		pcm = mixEvidence.PCMEvidence
+		if e != nil {
+			return nil, e
+		}
+		if cw.n != pcm.Bytes || pcm.Bytes != p.Samples*4 {
+			return nil, audioFail("mixed PCM count differs")
+		}
+		if e = f.Sync(); e != nil {
+			return nil, e
+		}
+		if e = f.Close(); e != nil {
+			return nil, e
+		}
+		var mh string
+		mh, mi, e = digestOrdinary(ctx, mix, p.Samples*4)
+		if e != nil || mh != pcm.SHA256 || mi.Size() != pcm.Bytes {
+			return nil, audioFail("mixed PCM receipt differs")
+		}
+		progress("splice-audio", p.Samples, p.Samples)
+		if e = ctx.Err(); e != nil {
+			return nil, e
+		}
+		if e = stable(); e != nil {
+			return nil, e
+		}
+		r.Path = filepath.Join(r.dir, "verified.mp4")
+		if e = muxDirectPCM(ctx, t, video.Path, mix, r.Path, p.FrameRate.Numerator, o.MaxOutputBytes); e != nil {
+			return nil, e
+		}
+		i, e := os.Lstat(r.Path)
+		if e != nil || !i.Mode().IsRegular() || i.Size() < 1 || i.Size() > o.MaxOutputBytes {
+			return nil, audioFail("final candidate byte ceiling exceeded")
+		}
+		of, e := os.OpenFile(r.Path, os.O_RDWR, 0)
+		if e != nil {
+			return nil, e
+		}
+		oi, e := of.Stat()
+		if e != nil || !sameFile(oi, i) {
+			of.Close()
+			return nil, audioFail("candidate identity changed")
+		}
+		e = of.Sync()
+		ce := of.Close()
+		if e != nil {
+			return nil, e
+		}
+		if ce != nil {
+			return nil, ce
+		}
+		progress("verify-final-av", 0, 1)
+		if e = ctx.Err(); e != nil {
+			return nil, e
+		}
+		if e = stable(); e != nil {
+			return nil, e
+		}
+		proof, h, info, e = verifyFinalDirectAV(ctx, t, p, video, mix, pcm, r.Path, o.MaxOutputBytes, p.Samples*4)
+		if e != nil {
+			return nil, e
+		}
 	}
 	for id, old := range prior {
 		x := selected[id]
@@ -426,12 +468,14 @@ func RenderDirectAV(ctx context.Context, t DirectTools, d timeline2.Document, re
 	if e = video.Cleanup(); e != nil {
 		return nil, e
 	}
-	sha, i, e := digestOrdinary(ctx, mix, pcm.Bytes)
-	if e != nil || sha != pcm.SHA256 || !sameFile(i, mi) {
-		return nil, audioFail("mixed staging PCM changed")
-	}
-	if e = os.Remove(mix); e != nil {
-		return nil, e
+	if !o.StreamMixedPCM {
+		sha, i, e := digestOrdinary(ctx, mix, pcm.Bytes)
+		if e != nil || sha != pcm.SHA256 || !sameFile(i, mi) {
+			return nil, audioFail("mixed staging PCM changed")
+		}
+		if e = os.Remove(mix); e != nil {
+			return nil, e
+		}
 	}
 	progress("verify-final-av", 1, 1)
 	if e = ctx.Err(); e != nil {
@@ -440,7 +484,7 @@ func RenderDirectAV(ctx context.Context, t DirectTools, d timeline2.Document, re
 	if e = stable(); e != nil {
 		return nil, e
 	}
-	sha, i, e = digestOrdinary(ctx, r.Path, o.MaxOutputBytes)
+	sha, i, e := digestOrdinary(ctx, r.Path, o.MaxOutputBytes)
 	if e != nil || sha != h || !sameFile(i, info) {
 		return nil, audioFail("final A/V receipt changed")
 	}
@@ -459,5 +503,5 @@ func RenderDirectAV(ctx context.Context, t DirectTools, d timeline2.Document, re
 	r.Height = p.Height
 	r.Rate = p.FrameRate
 	ok = true
-	return &DirectAVResult{DirectResult: r, DirectAVProof: proof, Mix: &mixEvidence}, nil
+	return &DirectAVResult{DirectResult: r, DirectAVProof: proof, Mix: &mixEvidence, StreamedPCM: o.StreamMixedPCM}, nil
 }

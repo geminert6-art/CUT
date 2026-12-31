@@ -81,6 +81,7 @@ func SetDuration(duration Time) Edit {
 }
 func SetOutput(output Output) Edit { return func(d *Document) error { d.Output = output; return nil } }
 func AddSource(source Source) Edit {
+	source.Still = cloneStill(source.Still)
 	return func(d *Document) error { d.Sources = append(d.Sources, source); return nil }
 }
 func AddTrack(id, kind, name string) Edit {

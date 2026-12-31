@@ -321,6 +321,9 @@ func (h *highWorkspace) current() (highState, error) {
 	caps["captionSidecar"] = true
 	caps["styledCaptions"] = true
 	captionWhy := ""
+	if p.FrameRate.Denominator == 1 && p.Frames > p.FrameRate.Numerator*highDirectSeconds {
+		captionWhy = "This development host currently admits direct exports up to 15 minutes; the longer editable timeline remains saved."
+	}
 	renderProfile := ""
 	caps["edit"] = !h.highBusy()
 	caps["render"] = false
@@ -358,6 +361,8 @@ func (h *highWorkspace) current() (highState, error) {
 							renderProfile = "static-composite"
 						}
 						caps["captionBurnIn"] = cs.Cues > 0
+					} else if captionWhy == "" {
+						captionWhy = x.Error()
 					}
 				}
 			}

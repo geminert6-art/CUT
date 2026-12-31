@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/geminert6-art/cut/stillmedia"
 	"github.com/geminert6-art/cut/streammedia"
 	"github.com/geminert6-art/cut/timeline2"
 	"io"
@@ -34,6 +35,7 @@ type highReceipt struct {
 	Bytes      int64                    `json:"bytes"`
 	PCM        *streammedia.PCMEvidence `json:"pcm,omitempty"`
 	Normalized *highNormalized          `json:"normalized,omitempty"`
+	StillProof *stillmedia.Info         `json:"stillProof,omitempty"`
 }
 type highRecord struct {
 	Receipt         highReceipt
@@ -53,6 +55,7 @@ type highSourceView struct {
 	Proxy        *highProxyView `json:"proxy,omitempty"`
 	RenderSHA256 string         `json:"renderSha256,omitempty"`
 	Normalized   bool           `json:"normalized,omitempty"`
+	Still        bool           `json:"still,omitempty"`
 }
 
 func highIdentity(a, b os.FileInfo) bool {
@@ -128,6 +131,14 @@ func decodeHighReceipt(b []byte, src timeline2.Source) (highReceipt, error) {
 	if e != nil || !bytes.Equal(raw, b) || r.Format != highReceiptFormat || label(r.Label) != r.Label || r.Bytes < 1 || r.Bytes > highMaxAsset || !hexDigest.MatchString(r.SHA256) || !reflect.DeepEqual(src, r.Source) {
 		return highReceipt{}, errors.New("asset receipt mismatch")
 	}
+	if src.Still != nil {
+		sp := r.StillProof
+		if src.Video != nil || src.Audio != nil || r.PCM != nil || r.Normalized != nil || sp == nil || sp.SHA256 != r.SHA256 || sp.Bytes != r.Bytes || sp.Format != src.Still.Format || sp.Width != src.Still.Width || sp.Height != src.Still.Height || sp.HasAlpha != src.Still.HasAlpha || !hexDigest.MatchString(sp.RGBASHA256) {
+			return highReceipt{}, errors.New("still receipt mismatch")
+		}
+	} else if r.StillProof != nil {
+		return highReceipt{}, errors.New("unexpected still receipt")
+	}
 	if src.Audio != nil {
 		if src.Video != nil || r.PCM == nil || r.PCM.Samples != src.Audio.DurationSamples || r.PCM.Bytes != r.PCM.Samples*4 || !hexDigest.MatchString(r.PCM.SHA256) {
 			return highReceipt{}, errors.New("PCM receipt mismatch")
@@ -154,6 +165,12 @@ func loadHighRecord(ctx context.Context, dir string, src timeline2.Source) (*hig
 		return nil, errors.New("original receipt differs")
 	}
 	record := &highRecord{Receipt: r, Dir: dir, Info: i}
+	if src.Still != nil {
+		if _, e := streammedia.DecodeSelectedStill(ctx, record.renderAsset(), *src.Still); e != nil {
+			return nil, e
+		}
+		return record, nil
+	}
 	if r.Normalized != nil {
 		n := r.Normalized
 		if !hexDigest.MatchString(n.SHA256) || n.Bytes < 1 || n.Bytes > highMaxAsset || n.OriginalCodec == "" || n.OriginalContainer == "" {
@@ -185,10 +202,10 @@ func (p *highProject) views(d timeline2.Document) []highSourceView {
 	out := []highSourceView{}
 	for _, s := range d.Sources {
 		kind := "video"
-		if s.Video == nil {
+		if s.Audio != nil {
 			kind = "audio"
 		}
-		v := highSourceView{AssetID: s.AssetID, Kind: kind, Label: "Original unavailable"}
+		v := highSourceView{AssetID: s.AssetID, Kind: kind, Label: "Original unavailable", Still: s.Still != nil}
 		if a := p.Records[s.AssetID]; a != nil {
 			v.Label = a.Receipt.Label
 			if a.available(s) {
@@ -218,5 +235,9 @@ func (a *highRecord) renderAsset() streammedia.DirectAsset {
 	if a.Receipt.Normalized != nil {
 		return streammedia.DirectAsset{Path: filepath.Join(a.Dir, normalizedName(a.Receipt.Source)), SHA256: a.Receipt.Normalized.SHA256, Bytes: a.Receipt.Normalized.Bytes}
 	}
-	return streammedia.DirectAsset{Path: filepath.Join(a.Dir, "original.mp4"), SHA256: a.Receipt.SHA256, Bytes: a.Receipt.Bytes}
+	r := streammedia.DirectAsset{Path: filepath.Join(a.Dir, "original.mp4"), SHA256: a.Receipt.SHA256, Bytes: a.Receipt.Bytes}
+	if a.Receipt.StillProof != nil {
+		r.StillRGBASHA256 = a.Receipt.StillProof.RGBASHA256
+	}
+	return r
 }

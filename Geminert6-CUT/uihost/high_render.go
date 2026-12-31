@@ -17,10 +17,10 @@ import (
 const highRenderBytes int64 = 512 << 20
 const highMaxRenderFile int64 = 8 << 30
 
-// This host's ten-minute direct profile has an actual synthetic export gate.
+// This host's fifteen-minute direct profile has an actual synthetic export gate.
 // Longer explicit arithmetic lives in streammedia and is not exposed by this
 // host until a longer qualification is complete.
-const highDirectSeconds int64 = 600
+const highDirectSeconds int64 = 900
 
 type highRender struct {
 	Styled                                           *streammedia.DirectCaptionSpec
@@ -38,6 +38,7 @@ type highRender struct {
 	Receipt                                          *highExportView
 }
 type highExportView struct {
+	StreamedPCM        bool                                 `json:"streamedPcm,omitempty"`
 	Styled             *highStyledProof                     `json:"styled,omitempty"`
 	CaptionRevisionID  string                               `json:"captionRevisionId"`
 	CaptionTrackSHA256 string                               `json:"captionTrackSha256"`
@@ -86,6 +87,7 @@ func (h *highWorkspace) renderOpts(p *highProject, doc timeline2.Document) strea
 	cap := highRenderBytes
 	var pcm int64
 	canonical := false
+	streamedPCM := false
 	plan, e := doc.AudioMixPlan()
 	if e == nil && hasAudioClips(doc) {
 		canonical = true
@@ -100,6 +102,10 @@ func (h *highWorkspace) renderOpts(p *highProject, doc timeline2.Document) strea
 			if rec == nil || rec.Receipt.Normalized == nil || rec.Receipt.Source.Audio == nil {
 				canonical = false
 			}
+		}
+		if canonical && plan.Samples <= 360*48000 {
+			streamedPCM = true
+			pcm = 0
 		}
 		if !canonical {
 			for _, src := range doc.Sources {
@@ -132,7 +138,7 @@ func (h *highWorkspace) renderOpts(p *highProject, doc timeline2.Document) strea
 			return nil, errors.New("Working storage unavailable")
 		}
 		return func() {}, nil
-	}, OnOrphan: func(r *streammedia.DirectResult) { /* retained private candidate, never published */ }}, MaxPCMSpoolBytes: max(512<<20, pcm), MaxPCMDecodeSamples: 4 * timeline2.MaxSamples, MuxReserveBytes: streammedia.MinAVMuxReserve, MaxPresentationSamples: highDirectSeconds * 48000, CanonicalPCMOnly: canonical}
+	}, OnOrphan: func(r *streammedia.DirectResult) { /* retained private candidate, never published */ }}, MaxPCMSpoolBytes: max(512<<20, pcm), MaxPCMDecodeSamples: 4 * timeline2.MaxSamples, MuxReserveBytes: streammedia.MinAVMuxReserve, MaxPresentationSamples: highDirectSeconds * 48000, CanonicalPCMOnly: canonical, StreamMixedPCM: streamedPCM, MaxMixWorkPairs: 10 * timeline2.MaxSamples}
 }
 func (h *highWorkspace) compositeOpts(p *highProject, d timeline2.Document, styled *streammedia.DirectCaptionSpec) streammedia.DirectOptions {
 	o := h.renderOpts(p, d).DirectOptions
@@ -342,6 +348,7 @@ func (h *highWorkspace) runRender(j *highRender) {
 	var e error
 	var samples int64
 	var mix *streammedia.MixEvidence
+	streamedPCM := false
 	audio := hasAudioClips(j.Doc)
 	if audio {
 		var r *streammedia.DirectAVResult
@@ -350,6 +357,7 @@ func (h *highWorkspace) runRender(j *highRender) {
 			out = r.DirectResult
 			samples = r.Audio.PresentedSamples
 			mix = r.Mix
+			streamedPCM = r.StreamedPCM
 		}
 	} else if j.Composite {
 		cp := h.compositeOpts(j.Project, j.Doc, j.Styled)
@@ -418,7 +426,7 @@ func (h *highWorkspace) runRender(j *highRender) {
 			}
 		}
 	}
-	v := highExportView{Stream: out.Stream, LUTs: luts, RenderProfile: profile, Mix: mix, Styled: styledProof, CaptionRevisionID: j.CaptionPin.CaptionRevisionID, CaptionTrackSHA256: j.CaptionPin.TrackSHA256, WorkspaceID: j.Workspace, RevisionID: j.Revision, DownloadURL: "/high/exports/" + id, SHA256: hash, Bytes: out.Bytes, Frames: out.Frames, Width: out.Width, Height: out.Height, Rate: out.Rate, PresentedSamples: samples, Audio: audio}
+	v := highExportView{StreamedPCM: streamedPCM, Stream: out.Stream, LUTs: luts, RenderProfile: profile, Mix: mix, Styled: styledProof, CaptionRevisionID: j.CaptionPin.CaptionRevisionID, CaptionTrackSHA256: j.CaptionPin.TrackSHA256, WorkspaceID: j.Workspace, RevisionID: j.Revision, DownloadURL: "/high/exports/" + id, SHA256: hash, Bytes: out.Bytes, Frames: out.Frames, Width: out.Width, Height: out.Height, Rate: out.Rate, PresentedSamples: samples, Audio: audio}
 	old := h.exported
 	h.exported = &highExport{token: id, result: out, info: info, view: v}
 	h.retire(old)

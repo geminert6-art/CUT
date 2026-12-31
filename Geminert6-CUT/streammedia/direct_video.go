@@ -20,8 +20,9 @@ import (
 
 type DirectTools struct{ FFmpeg, FFprobe string }
 type DirectAsset struct {
-	Path, SHA256 string
-	Bytes        int64
+	Path, SHA256    string
+	Bytes           int64
+	StillRGBASHA256 string
 }
 type DirectOptions struct {
 	JobRoot                                                 string

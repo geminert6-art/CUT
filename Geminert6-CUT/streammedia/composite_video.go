@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/geminert6-art/cut/colorlut"
+	"github.com/geminert6-art/cut/stillmedia"
 	"github.com/geminert6-art/cut/timeline"
 	"github.com/geminert6-art/cut/timeline2"
 	"io"
@@ -145,12 +146,13 @@ type compositeCursor struct {
 	opaqueUngraded, identity bool
 	geometryReady            bool
 	grade                    *colorlut.Grade
+	still                    *stillmedia.Image
 	sw, sh, ow, oh           int
 }
 
 func (q *compositeCursor) pose(ctx context.Context, g timeline2.LayerGeometry, p timeline2.PixelPipeline) error {
 	opaque := p.OpaqueUngraded()
-	identity := q.grade == nil && opaque && g.QuarterTurns == 0 && g.Source == (timeline2.PixelRect{X: 0, Y: 0, Width: q.ow, Height: q.oh}) && g.Destination == g.Source && g.Visible == g.Destination && q.sw == q.ow && q.sh == q.oh
+	identity := q.still == nil && q.grade == nil && opaque && g.QuarterTurns == 0 && g.Source == (timeline2.PixelRect{X: 0, Y: 0, Width: q.ow, Height: q.oh}) && g.Destination == g.Source && g.Visible == g.Destination && q.sw == q.ow && q.sh == q.oh
 	need := 0
 	if !identity && !p.Transparent() {
 		need = g.Visible.Width * g.Visible.Height
@@ -180,14 +182,26 @@ func (q *compositeCursor) pose(ctx context.Context, g timeline2.LayerGeometry, p
 	return nil
 }
 
-func openCompositeCursor(ctx context.Context, t DirectTools, s timeline2.VisualInterval, layer timeline2.PreparedLayer, v *timeline2.Video, path string, w, h int, grade *colorlut.Grade) (*compositeCursor, error) {
-	q := &compositeCursor{index: s.SourceFirstFrame - 1, last: s.SourceEndFrame - 1, pix: make([]byte, v.Width*v.Height*3), sw: v.Width, sh: v.Height, ow: w, oh: h, grade: grade}
+func openCompositeCursor(ctx context.Context, t DirectTools, s timeline2.VisualInterval, layer timeline2.PreparedLayer, v *timeline2.Video, asset DirectAsset, w, h int, grade *colorlut.Grade) (*compositeCursor, error) {
+	q := &compositeCursor{index: s.SourceFirstFrame - 1, last: s.SourceEndFrame - 1, sw: v.Width, sh: v.Height, ow: w, oh: h, grade: grade}
+	if s.Still != nil {
+		im, e := DecodeSelectedStill(ctx, asset, *s.Still)
+		if e != nil {
+			return nil, e
+		}
+		q.still = im
+	} else {
+		q.pix = make([]byte, v.Width*v.Height*3)
+	}
 	if err := q.pose(ctx, layer.Geometry, layer.Pixels); err != nil {
 		return nil, err
 	}
+	if q.still != nil {
+		return q, nil
+	}
 	filter := fmt.Sprintf("trim=start_frame=%d:end_frame=%d,scale=in_color_matrix=bt709:in_range=tv:out_range=pc,format=rgb24", s.SourceFirstFrame, s.SourceEndFrame)
 	var err error
-	q.pipe, err = openFrames(ctx, t, path, s.VideoStream, filter, false)
+	q.pipe, err = openFrames(ctx, t, asset.Path, s.VideoStream, filter, false)
 	if err != nil {
 		return nil, err
 	}
@@ -196,6 +210,10 @@ func openCompositeCursor(ctx context.Context, t DirectTools, s timeline2.VisualI
 func (q *compositeCursor) advance(ctx context.Context, n int64) error {
 	if n < q.index || n > q.last || n < 0 {
 		return directFail("nonmonotonic composition source cursor")
+	}
+	if q.still != nil {
+		q.index = n
+		return ctx.Err()
 	}
 	for q.index < n {
 		if err := ctx.Err(); err != nil {
@@ -211,6 +229,9 @@ func (q *compositeCursor) advance(ctx context.Context, n int64) error {
 func (q *compositeCursor) closeExact(ctx context.Context) error {
 	if err := q.advance(ctx, q.last); err != nil {
 		return err
+	}
+	if q.still != nil {
+		return ctx.Err()
 	}
 	err := q.pipe.finish()
 	if err == nil {
@@ -235,7 +256,11 @@ func (q *compositeCursor) paint(ctx context.Context, dst []byte, w int) error {
 		for x := 0; x < r.Width; x++ {
 			from := int(q.mapping[y*r.Width+x])
 			to := base + x*3
-			if q.opaqueUngraded && q.grade == nil {
+			if q.still != nil {
+				p := q.sample(r.X+x, r.Y+y)
+				out := (timeline2.CrossfadeWeights{From: 1, To: 0, Denominator: 1}).OverRGBA(p, timeline2.CoveredPixel{}, timeline2.RGB8{R: dst[to], G: dst[to+1], B: dst[to+2]})
+				dst[to], dst[to+1], dst[to+2] = out.R, out.G, out.B
+			} else if q.opaqueUngraded && q.grade == nil {
 				copy(dst[to:to+3], q.pix[from:from+3])
 			} else {
 				r, g, b := q.pix[from], q.pix[from+1], q.pix[from+2]
@@ -253,28 +278,41 @@ func (q *compositeCursor) paint(ctx context.Context, dst []byte, w int) error {
 // A transition is one premultiplied crossfade group, not two independent
 // alpha-over operations. Each clip is graded separately; uncovered pixels
 // are transparent so lower tracks survive throughout the dissolve.
-func (q *compositeCursor) sample(x, y int) timeline2.CrossfadePixel {
+func (q *compositeCursor) sample(x, y int) timeline2.CoveredPixel {
 	if q.pixels.Transparent() {
-		return timeline2.CrossfadePixel{}
+		return timeline2.CoveredPixel{}
 	}
 	g := q.geometry.Visible
 	if x < g.X || y < g.Y || x >= g.X+g.Width || y >= g.Y+g.Height {
-		return timeline2.CrossfadePixel{}
+		return timeline2.CoveredPixel{}
 	}
 	var at int
 	if q.identity {
 		at = (y*q.ow + x) * 3
 	} else {
 		if len(q.mapping) == 0 {
-			return timeline2.CrossfadePixel{}
+			return timeline2.CoveredPixel{}
 		}
 		at = int(q.mapping[(y-g.Y)*g.Width+x-g.X])
 	}
-	r, bg, b := q.pix[at], q.pix[at+1], q.pix[at+2]
+	var r, bg, b uint8
+	coverage := uint8(255)
+	if q.still != nil {
+		var a uint8
+		var ok bool
+		n := at / 3
+		r, bg, b, a, ok = q.still.RGBA8(n%q.sw, n/q.sw)
+		if !ok {
+			return timeline2.CoveredPixel{}
+		}
+		coverage = a
+	} else {
+		r, bg, b = q.pix[at], q.pix[at+1], q.pix[at+2]
+	}
 	if q.grade != nil {
 		r, bg, b = q.grade.RGB8(r, bg, b)
 	}
-	return timeline2.CrossfadePixel{RGB: q.pixels.Grade(timeline2.RGB8{R: r, G: bg, B: b}), AlphaPermille: q.pixels.AlphaPermille()}
+	return timeline2.CoveredPixel{RGB: q.pixels.Grade(timeline2.RGB8{R: r, G: bg, B: b}), OpacityPermille: q.pixels.AlphaPermille(), Coverage: coverage}
 }
 func paintCrossfade(ctx context.Context, a, b *compositeCursor, dst []byte, w, h int, weights timeline2.CrossfadeWeights) error {
 	if a == nil || b == nil || len(dst) != w*h*3 {
@@ -286,7 +324,7 @@ func paintCrossfade(ctx context.Context, a, b *compositeCursor, dst []byte, w, h
 		}
 		for x := 0; x < w; x++ {
 			i := (y*w + x) * 3
-			v := weights.Over(a.sample(x, y), b.sample(x, y), timeline2.RGB8{R: dst[i], G: dst[i+1], B: dst[i+2]})
+			v := weights.OverRGBA(a.sample(x, y), b.sample(x, y), timeline2.RGB8{R: dst[i], G: dst[i+1], B: dst[i+2]})
 			dst[i], dst[i+1], dst[i+2] = v.R, v.G, v.B
 		}
 	}
@@ -319,7 +357,9 @@ func writeCompositeReference(ctx context.Context, t DirectTools, a CompositeAdmi
 	active := map[int]*compositeCursor{}
 	defer func() {
 		for _, q := range active {
-			q.pipe.abort()
+			if q.pipe != nil {
+				q.pipe.abort()
+			}
 		}
 	}()
 	done := int64(0)
@@ -341,7 +381,7 @@ func writeCompositeReference(ctx context.Context, t DirectTools, a CompositeAdmi
 				continue
 			}
 			v := s.Visuals[i]
-			q, err := openCompositeCursor(ctx, t, v, p.Layers[i], sources[v.AssetID], records[v.AssetID].Path, s.Width, s.Height, a.grades[i])
+			q, err := openCompositeCursor(ctx, t, v, p.Layers[i], sources[v.AssetID], records[v.AssetID], s.Width, s.Height, a.grades[i])
 			if err != nil {
 				return err
 			}

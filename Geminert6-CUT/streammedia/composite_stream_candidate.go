@@ -112,7 +112,7 @@ func AdmitCompositeStreamWideCandidate(d timeline2.Document, o DirectOptions) (C
 			return z, directFail("wide candidate cannot discard audio")
 		}
 	}
-	p, e := d.PrepareTransitionComposition()
+	p, e := d.PrepareStillComposition()
 	if e != nil {
 		return z, e
 	}
@@ -137,6 +137,14 @@ func AdmitCompositeStreamWideCandidate(d timeline2.Document, o DirectOptions) (C
 	}
 	byID := map[string]*timeline2.Video{}
 	for _, source := range d.Sources {
+		if source.Still != nil {
+			v, e := source.VisualDescriptor()
+			if e != nil {
+				return z, e
+			}
+			byID[source.AssetID] = &v
+			continue
+		}
 		v := source.Video
 		if source.Audio != nil || v == nil || v.Stream != 0 || v.Rotation != 0 || v.FirstPTSTicks != 0 || v.Width > 1920 || v.Height > 1920 || v.Width*v.Height > 1920*1080 ||
 			v.FrameRate == nil || v.FrameRate.Denominator != 1 || !QualifiedDirectRate(v.FrameRate.Numerator) {
@@ -164,11 +172,15 @@ func AdmitCompositeStreamWideCandidate(d timeline2.Document, o DirectOptions) (C
 		if v == nil {
 			return z, directFail("wide candidate visual original unavailable")
 		}
-		a.DecodeFrames += 3 * v.FrameCount
+		work := v.FrameCount
+		if x.Still != nil {
+			work = 1
+		}
+		a.DecodeFrames += 3 * work
 		if !seen[x.AssetID] {
 			seen[x.AssetID] = true
 			a.SourceIDs = append(a.SourceIDs, x.AssetID)
-			a.DecodeFrames += 2 * v.FrameCount
+			a.DecodeFrames += 2 * work
 		}
 		if a.DecodeFrames > o.MaxDecodedFrames {
 			return z, directFail("wide candidate decode-work budget exceeded")
@@ -231,7 +243,7 @@ func AdmitCompositeStreamStyledCandidate(d timeline2.Document, o DirectOptions) 
 
 // runCompositePipe connects two cooperating stages through a bounded kernel
 // pipe. The reader is passed directly to FFmpeg's stdin (not an os/exec
-// goroutine copying a blocking io.Reader). Both ends close on cancellation;
+// goroutine copying a blocking io.Reader). The writer closes on cancellation, without racing process stdin inheritance;
 // producer failure cancels the consumer and consumer failure closes/cancels
 // the producer. Exit is joined before returning, so callers may safely clean
 // the job or release its disk reservation. Only internal context-aware
@@ -251,8 +263,13 @@ func runCompositePipe(parent context.Context, produce func(context.Context, io.W
 	defer w.Close()
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
-	unblock := context.AfterFunc(ctx, func() { _ = w.Close(); _ = r.Close() })
-	defer unblock()
+	unblocked := make(chan struct{})
+	unblock := context.AfterFunc(ctx, func() { defer close(unblocked); _ = w.Close() })
+	defer func() {
+		if !unblock() {
+			<-unblocked
+		}
+	}()
 	done := make(chan error, 1)
 	go func() {
 		pe := produce(ctx, w)
@@ -584,8 +601,18 @@ func renderCompositeStreamCandidate(ctx context.Context, t DirectTools, d timeli
 		}
 	}()
 	sources := map[string]*timeline2.Video{}
+	stills := map[string]*timeline2.Still{}
 	for _, s := range d.Sources {
-		sources[s.AssetID] = s.Video
+		if s.Still != nil {
+			v, e := s.VisualDescriptor()
+			if e != nil {
+				return nil, z, e
+			}
+			sources[s.AssetID] = &v
+			stills[s.AssetID] = s.Still
+		} else {
+			sources[s.AssetID] = s.Video
+		}
 	}
 	prior := map[string]os.FileInfo{}
 	selected := map[string]DirectAsset{}
@@ -598,9 +625,15 @@ func renderCompositeStreamCandidate(ctx context.Context, t DirectTools, d timeli
 		if err != nil || hash != rec.SHA256 || info.Size() != rec.Bytes {
 			return nil, z, directFail("streaming composite original changed")
 		}
-		for _, raw := range []bool{false, true} {
-			if err = t.verify(ctx, rec.Path, *sources[id], raw); err != nil {
-				return nil, z, fmt.Errorf("streaming composite original evidence: %w", err)
+		if st := stills[id]; st != nil {
+			if _, err = DecodeSelectedStill(ctx, rec, *st); err != nil {
+				return nil, z, err
+			}
+		} else {
+			for _, raw := range []bool{false, true} {
+				if err = t.verify(ctx, rec.Path, *sources[id], raw); err != nil {
+					return nil, z, fmt.Errorf("streaming composite original evidence: %w", err)
+				}
 			}
 		}
 		prior[id], selected[id] = info, rec
