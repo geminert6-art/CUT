@@ -16,7 +16,7 @@ final class NativeMedia {
     static final int W=1280,H=720,FPS=30,SR=48000,MAX_FRAMES=3600;
     static final long MAX_FILE=256L<<20;
     interface Work { void tick(String status); }
-    enum Phase {PROOF_REPROBE,ADMIT,OUTPUT_STAGE,PLAN,VIDEO_ENCODER_INIT,VIDEO_FRAMES,VIDEO_EOS,AUDIO_ENCODER_INIT,AUDIO_PCM,AUDIO_EOS,MUX,OUTPUT_PROFILE,VIDEO_VERIFY,AUDIO_DECODE,AUDIO_CLOCK,PCM_VERIFY,OUTPUT_SYNC,REVISION_VERIFY,PORTABLE_PACK,PORTABLE_IMPORT,PORTABLE_VERIFY,ACTIVITY_LAUNCH}
+    enum Phase {PROOF_REPROBE,ADMIT,OUTPUT_STAGE,PLAN,VIDEO_ENCODER_INIT,VIDEO_FRAMES,VIDEO_EOS,AUDIO_CALIBRATION,AUDIO_ENCODER_INIT,AUDIO_PCM,AUDIO_EOS,MUX,AAC_PRESENTATION_EDIT,OUTPUT_PROFILE,VIDEO_VERIFY,AUDIO_DECODE,AUDIO_CLOCK,PCM_VERIFY,OUTPUT_SYNC,REVISION_VERIFY,PORTABLE_PACK,PORTABLE_IMPORT,PORTABLE_VERIFY,ACTIVITY_LAUNCH}
     interface PhaseTrace {void enter(Phase phase);}
     static void enter(PhaseTrace trace,Phase phase){if(trace!=null)trace.enter(phase);}
     interface Frame { void accept(long index,Image image) throws Exception; }
@@ -232,11 +232,13 @@ final class NativeMedia {
         f.setInteger(MediaFormat.KEY_COLOR_STANDARD,MediaFormat.COLOR_STANDARD_BT709);f.setInteger(MediaFormat.KEY_COLOR_TRANSFER,MediaFormat.COLOR_TRANSFER_SDR_VIDEO);f.setInteger(MediaFormat.KEY_COLOR_RANGE,MediaFormat.COLOR_RANGE_LIMITED);
         if(android.os.Build.VERSION.SDK_INT>=29)f.setInteger(MediaFormat.KEY_MAX_B_FRAMES,0);return f;
     }
+    static MediaFormat audioOutput(){MediaFormat f=MediaFormat.createAudioFormat("audio/mp4a-latm",SR,2);f.setInteger(MediaFormat.KEY_AAC_PROFILE,MediaCodecInfo.CodecProfileLevel.AACObjectLC);f.setInteger(MediaFormat.KEY_BIT_RATE,160000);f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,16384);return f;}
     static final class Encoder implements AutoCloseable{
         MediaCodec codec;MediaMuxer mux;int track=-1,color;boolean started,muxStarted,finished;long previous=-1,packets;
         final AtomicBoolean cancel; final boolean video; final ExportPcmEvidence pcmProof;
         Encoder(File file,boolean isVideo,AtomicBoolean stop)throws Exception{this(file,isVideo,stop,null);}
-        Encoder(File file,boolean isVideo,AtomicBoolean stop,ExportPcmEvidence proof)throws Exception{
+        Encoder(File file,boolean isVideo,AtomicBoolean stop,ExportPcmEvidence proof)throws Exception{this(file,isVideo,stop,proof,null);}
+        Encoder(File file,boolean isVideo,AtomicBoolean stop,ExportPcmEvidence proof,String audioCodec)throws Exception{
             video=isVideo;cancel=stop;pcmProof=proof;
             try{
                 if(file.exists())throw fail("Encoder destination already exists.");
@@ -252,7 +254,7 @@ final class NativeMedia {
                     }
                     if(name==null)throw fail("Device lacks a qualified H.264 encoder.");codec=MediaCodec.createByCodecName(name);
                 }else{
-                    f=MediaFormat.createAudioFormat("audio/mp4a-latm",SR,2);f.setInteger(MediaFormat.KEY_AAC_PROFILE,MediaCodecInfo.CodecProfileLevel.AACObjectLC);f.setInteger(MediaFormat.KEY_BIT_RATE,160000);f.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE,16384);codec=MediaCodec.createEncoderByType("audio/mp4a-latm");
+                    f=audioOutput();codec=audioCodec==null?MediaCodec.createEncoderByType("audio/mp4a-latm"):MediaCodec.createByCodecName(audioCodec);
                 }
                 mux=new MediaMuxer(file.getAbsolutePath(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
                 codec.configure(f,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);codec.start();started=true;
@@ -298,9 +300,41 @@ final class NativeMedia {
     static int shortAt(byte[] samples,int i){return (short)((samples[i]&255)|((samples[i+1]&255)<<8));}
     static void writeShort(byte[] b,int i,int value){b[i]=(byte)value;b[i+1]=(byte)(value>>8);}
     static int amplified(int v,double g){return (int)Math.max(-32768,Math.min(32767,Math.round(v*g)));}
-    static void encodeAudio(JSONArray segments,long samples,Map<String,Original> sources,File tmp,File expectedPCM,AtomicBoolean stop,Work progress,PhaseTrace trace,ExportPcmEvidence pcmEvidence)throws Exception{
+    static int calibrateAac(String encoderName,File dir,AtomicBoolean stop)throws Exception{
+        File encoded=new File(dir,"aac-calibration.mp4"),decodedFile=new File(dir,"aac-calibration.pcm");
+        if(encoded.exists()||decodedFile.exists())throw fail("AAC calibration destination already exists.");
+        try{
+            short[] reference=AacCalibration.signal();byte[] signal=AacCalibration.pcm(reference),zeros=new byte[4096];
+            long total=AacCalibration.N+AacCalibration.TAIL;
+            try(Encoder e=new Encoder(encoded,false,stop,null,encoderName)){
+                for(int at=0;at<total;at+=1024){check(stop);byte[] block=at<AacCalibration.N?Arrays.copyOfRange(signal,at*4,(at+1024)*4):zeros;e.pcm(block,1024,at);}
+                e.end(us(total,SR));
+            }
+            long coded;
+            try(AacEditProof.Reader r=new AacEditProof.Reader(encoded)){
+                List<AacEditProof.Box> tracks=r.children(r.unique(r.children(0,r.size),"moov",true)),tr=null;int count=0;
+                for(AacEditProof.Box b:tracks)if(b.type==AacEditProof.four("trak")){count++;tr=r.children(b);}
+                AacEditProof.require(count==1&&tr!=null);
+                List<AacEditProof.Box> md=r.children(r.unique(tr,"mdia",true));
+                AacEditProof.require(r.handler(r.unique(md,"hdlr",true))==AacEditProof.four("soun"));
+                long[] c=r.clockBox(r.unique(md,"mdhd",true));coded=r.codedSamples(md);AacEditProof.require(c[0]==SR&&c[1]==coded&&coded>=AacCalibration.N+AacCalibration.MAX_DELAY&&coded%1024==0&&coded<=total+4096);
+                AacEditProof.Box ed=r.unique(tr,"edts",false);
+                if(ed!=null){long[] edit=r.edit(r.unique(r.children(ed),"elst",true));long scale=r.clockBox(r.unique(tracks,"mvhd",true))[0];AacEditProof.require(scale>0&&scale<=1000000&&edit[1]==0&&edit[0]<=130*scale&&Math.abs(edit[0]*SR-coded*scale)<=SR);}
+            }
+            MediaExtractor x=open(encoded);try{if(x.getTrackCount()!=1)throw AacCalibration.invalid();MediaFormat f=x.getTrackFormat(0);checkAudio(f);if(field(f,MediaFormat.KEY_ENCODER_DELAY,0)!=0||field(f,MediaFormat.KEY_ENCODER_PADDING,0)!=0||!f.containsKey(MediaFormat.KEY_DURATION)||!clock(f.getLong(MediaFormat.KEY_DURATION),coded,SR))throw AacCalibration.invalid();}finally{x.release();}
+            Counts raw=audio(encoded,0,decodedFile,stop);if(raw.channels!=2||raw.audioOffset!=0||raw.samples!=coded)throw AacCalibration.invalid();
+            return AacCalibration.delay(reference,AacCalibration.load(decodedFile));
+        }finally{encoded.delete();decodedFile.delete();}
+    }
+    static long encodeAudio(JSONArray segments,long samples,Map<String,Original> sources,File tmp,File expectedPCM,AtomicBoolean stop,Work progress,PhaseTrace trace,ExportPcmEvidence pcmEvidence)throws Exception{
+        String encoderName=new MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(audioOutput());
+        if(encoderName==null)throw AacCalibration.invalid();
+        enter(trace,Phase.AUDIO_CALIBRATION);
+        int delay=calibrateAac(encoderName,tmp.getParentFile(),stop),lead=AacCalibration.lead(delay);
+        long start=delay+lead,total=((start+samples+1023)/1024)*1024;
+        // Exact desired PCM first; render only complete AAC access unit inputs.
         enter(trace,Phase.AUDIO_ENCODER_INIT);
-        try(Encoder enc=new Encoder(tmp,false,stop,pcmEvidence);FileOutputStream expected=new FileOutputStream(expectedPCM)){
+        try(FileOutputStream expected=new FileOutputStream(expectedPCM)){
             enter(trace,Phase.AUDIO_PCM);
             int segIndex=0;long at=0;byte[] dst=new byte[4096];RandomAccessFile pcm=null;JSONObject active=null;int channels=0;double gain=1;long srcStart=0,sliceStart=0,sliceEnd=0;
             try{
@@ -318,13 +352,22 @@ final class NativeMedia {
                             int out=(int)((first-at)*4);for(int i=0;i<count;i++){int pos=i*channels*2;int l=amplified(shortAt(raw,pos),gain),r=channels==2?amplified(shortAt(raw,pos+2),gain):l;writeShort(dst,out+i*4,l);writeShort(dst,out+i*4+2,r);}
                         }
                     }
-                    enc.pcm(dst,n,at);expected.write(dst,0,n*4);at+=n;
+                    expected.write(dst,0,n*4);at+=n;
                 }
                 expected.getFD().sync();
             }finally{if(pcm!=null)pcm.close();}
-            enter(trace,Phase.AUDIO_EOS);enc.end(us(samples,SR));
         }
-        progress.tick("Audio encoded");
+        if(expectedPCM.length()!=samples*4)throw fail("Audio plan length changed.");
+        try(Encoder enc=new Encoder(tmp,false,stop,pcmEvidence,encoderName);RandomAccessFile expected=new RandomAccessFile(expectedPCM,"r")){
+            byte[] block=new byte[4096];
+            for(long at=0;at<total;at+=1024){check(stop);Arrays.fill(block,(byte)0);
+                long from=Math.max(at,lead),to=Math.min(at+1024,lead+samples);
+                if(to>from){expected.seek((from-lead)*4);expected.readFully(block,(int)((from-at)*4),(int)((to-from)*4));}
+                enc.pcm(block,1024,at);
+            }
+            enter(trace,Phase.AUDIO_EOS);enc.end(us(total,SR));
+        }
+        progress.tick("Audio encoded");return start;
     }
     static byte[] frameSignature(Image im){
         byte[] sig=new byte[16*9*3];Image.Plane[] planes=im.getPlanes();
@@ -381,7 +424,7 @@ final class NativeMedia {
         enter(trace,Phase.PLAN);
         JSONArray segments=plan.getJSONArray("segments");long frames=plan.getLong("frames"),samples=plan.getLong("samples");
         if(frames<1||frames>MAX_FRAMES||samples!=frames*1600L||segments.length()<1||segments.length()>64)throw fail("Native render plan is outside qualified bounds.");
-        File v=new File(tempDir,"video.mp4"),a=new File(tempDir,"audio.mp4"),expectedPCM=new File(tempDir,"expected.pcm"),decodedPCM=new File(tempDir,"decoded.pcm");
+        File v=new File(tempDir,"video.mp4"),a=new File(tempDir,"audio.mp4"),raw=new File(tempDir,"raw-mux.mp4"),expectedPCM=new File(tempDir,"expected.pcm"),decodedPCM=new File(tempDir,"decoded.pcm");
         ArrayList<byte[]> evidence=new ArrayList<>();
         try{
             long scanned=0;
@@ -401,17 +444,24 @@ final class NativeMedia {
                 }
                 if(evidence.size()!=frames)throw fail("Render frame count mismatch.");enter(trace,Phase.VIDEO_EOS);enc.end(us(frames,FPS));
             }
-            encodeAudio(segments,samples,originals,a,expectedPCM,stop,progress,trace,pcmEvidence);
-            enter(trace,Phase.MUX);combine(v,a,output,stop);check(stop);progress.tick("Decoding the complete export for verification");
-            enter(trace,Phase.OUTPUT_PROFILE);MediaExtractor ex=open(output);try{if(ex.getTrackCount()!=2)throw fail("Output must contain exactly one AVC and one AAC track.");checkVideo(ex.getTrackFormat(0));checkAudio(ex.getTrackFormat(1));if(pcmEvidence!=null)pcmEvidence.mux(ex.getTrackFormat(1));}finally{ex.release();}
+            long editStart=encodeAudio(segments,samples,originals,a,expectedPCM,stop,progress,trace,pcmEvidence);
+            enter(trace,Phase.MUX);combine(v,a,raw,stop);check(stop);
+            enter(trace,Phase.AAC_PRESENTATION_EDIT);AacOutputEdit.write(raw,output,frames,samples,editStart);check(stop);progress.tick("Decoding the complete export for verification");
+            enter(trace,Phase.OUTPUT_PROFILE);MediaFormat finalAudio;MediaExtractor ex=open(output);try{if(ex.getTrackCount()!=2)throw fail("Output must contain exactly one AVC and one AAC track.");checkVideo(ex.getTrackFormat(0));finalAudio=ex.getTrackFormat(1);checkAudio(finalAudio);if(pcmEvidence!=null)pcmEvidence.mux(finalAudio);}finally{ex.release();}
             enter(trace,Phase.VIDEO_VERIFY);long actualFrames=video(output,false,stop,(n,im)->{if(n>=evidence.size())throw fail("Unexpected extra video frame.");sameFrame(evidence.get((int)n),frameSignature(im));});
             enter(trace,Phase.AUDIO_DECODE);Counts decoded=audio(output,1,decodedPCM,stop);
-            enter(trace,Phase.AUDIO_CLOCK);if(actualFrames!=frames||Math.abs(decoded.samples-samples)>1024||Math.abs(decoded.audioOffset)>1||decoded.channels!=2)throw fail("Independent decoded export duration differs.");
+            enter(trace,Phase.AUDIO_CLOCK);
+            AacEditProof finalEdit=AacEditProof.read(output);
+            boolean dp=finalAudio.containsKey(MediaFormat.KEY_ENCODER_DELAY),pp=finalAudio.containsKey(MediaFormat.KEY_ENCODER_PADDING);
+            long finalDuration=finalAudio.containsKey(MediaFormat.KEY_DURATION)?finalAudio.getLong(MediaFormat.KEY_DURATION):-1;
+            if(actualFrames!=frames||decoded.samples!=samples||decoded.channels!=2||finalEdit.present!=samples||finalEdit.start!=editStart||
+                !finalEdit.admits(finalDuration,decoded.samples,decoded.audioOffset,dp,field(finalAudio,MediaFormat.KEY_ENCODER_DELAY,-1),pp,field(finalAudio,MediaFormat.KEY_ENCODER_PADDING,-1)))throw fail("Independent decoded export duration differs.");
+            decoded.audioOffset=0;
             enter(trace,Phase.PCM_VERIFY);try{sameAudio(expectedPCM,decodedPCM,stop);}catch(IOException mismatch){if(pcmEvidence!=null){pcmEvidence.capture(expectedPCM,decodedPCM);pcmEvidence.formatRecord();}throw mismatch;}
             enter(trace,Phase.OUTPUT_SYNC);try(RandomAccessFile f=new RandomAccessFile(output,"rw")){f.getFD().sync();}
             decoded.frames=actualFrames;return decoded;
         }catch(Exception e){ if(output.isFile())output.delete();throw e; }
-        finally{v.delete();a.delete();expectedPCM.delete();decodedPCM.delete();}
+        finally{v.delete();a.delete();raw.delete();expectedPCM.delete();decodedPCM.delete();}
     }
     private NativeMedia(){}
 }

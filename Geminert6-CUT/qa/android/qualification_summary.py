@@ -122,6 +122,12 @@ NATIVE_IO_MESSAGES={
  'actual Activity launch failed':'native-activity-launch',
 
  'Unqualified diagnostic fixture size.':'media-export-diagnostic-size',
+ 'AAC codec calibration is unqualified.':'media-aac-calibration',
+ 'AAC calibration destination already exists.':'media-aac-calibration-stage',
+ 'Unqualified own-output MP4 edit.':'media-export-edit-proof',
+ 'Audio plan length changed.':'media-export-audio-plan-length',
+ 'SHA-256 unavailable':'media-export-edit-hash',
+
 }
 def native_io_category(raw):
     matches=[]
@@ -170,7 +176,7 @@ def aac_clock(raw):
     return rows[0] if len(rows)==1 and rows[0] is not None else None
 
 
-EXPORT_STAGES=('PROOF_REPROBE','ADMIT','OUTPUT_STAGE','PLAN','VIDEO_ENCODER_INIT','VIDEO_FRAMES','VIDEO_EOS','AUDIO_ENCODER_INIT','AUDIO_PCM','AUDIO_EOS','MUX','OUTPUT_PROFILE','VIDEO_VERIFY','AUDIO_DECODE','AUDIO_CLOCK','PCM_VERIFY','OUTPUT_SYNC','REVISION_VERIFY','PORTABLE_PACK','PORTABLE_IMPORT','PORTABLE_VERIFY','ACTIVITY_LAUNCH')
+EXPORT_STAGES=('PROOF_REPROBE','ADMIT','OUTPUT_STAGE','PLAN','VIDEO_ENCODER_INIT','VIDEO_FRAMES','VIDEO_EOS','AUDIO_CALIBRATION','AUDIO_ENCODER_INIT','AUDIO_PCM','AUDIO_EOS','MUX','AAC_PRESENTATION_EDIT','OUTPUT_PROFILE','VIDEO_VERIFY','AUDIO_DECODE','AUDIO_CLOCK','PCM_VERIFY','OUTPUT_SYNC','REVISION_VERIFY','PORTABLE_PACK','PORTABLE_IMPORT','PORTABLE_VERIFY','ACTIVITY_LAUNCH')
 def safe_export_stages(v):
     if not isinstance(v,list) or not 1<=len(v)<=len(EXPORT_STAGES):return None
     if any(type(x) is not str for x in v) or v!=list(EXPORT_STAGES[:len(v)]):return None
