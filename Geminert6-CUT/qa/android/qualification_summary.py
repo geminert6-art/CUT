@@ -47,7 +47,43 @@ FAILURE_RULES=(
  ("framework-instrumentation-failed",r"INSTRUMENTATION_FAILED"),
  ("native-assertion-failed",r"FAIL native qualification"),
 )
-FAILURE_CATEGORIES=frozenset(k for k,_ in FAILURE_RULES)|{"none","timeout","nonzero-exit","unknown-failure","unavailable"}
+NATIVE_IO_MESSAGES={
+ 'Import requires unrotated 1280 × 720 H.264 SDR Rec.709 limited-range video at 30 fps. Other profiles need conversion.':'media-video-profile',
+ 'Original audio needs mono or stereo AAC, 48 kHz.':'media-aac-profile',
+ 'Missing or oversized private media.':'media-private-source',
+ 'Decoder buffer unavailable.':'media-decoder-input',
+ 'Encrypted, partial or oversized media sample.':'media-packet-bounds',
+ 'Truncated media sample.':'media-packet-truncated',
+ 'Unqualified presentation range.':'media-packet-time-range',
+ 'Media packet limit.':'media-packet-limit',
+ 'Native decoder stalled.':'media-decoder-stalled',
+ 'Decoded dimensions differ.':'media-video-dimensions',
+ 'Decoded video is not on the zero-origin 30 fps presentation grid.':'media-video-pts-grid',
+ 'Decoder cannot deliver qualified 8-bit YUV frames.':'media-video-output-layout',
+ 'No decoded frames.':'media-video-empty',
+ 'Decoded duration does not match the source clock.':'media-video-duration',
+ 'Decoder delivered an unsupported PCM format.':'media-aac-pcm-format',
+ 'Invalid PCM buffer.':'media-aac-pcm-buffer',
+ 'Audio start not sample-aligned.':'media-aac-pts-origin',
+ 'Decoded audio timestamps discontinuous.':'media-aac-pts-gap',
+ 'Decoded audio exceeds 120 s profile.':'media-aac-size-limit',
+ 'Missing PCM buffer.':'media-aac-pcm-missing',
+ 'No decoded audio.':'media-aac-empty',
+ 'The selected file is not a qualified MP4 (FTYP header required).':'media-container-header',
+ 'Select a single video track and at most one audio track.':'media-track-count',
+ 'Native decoded audio duration differs from the declared presentation; a codec/priming-qualified conversion is required.':'media-aac-duration',
+ 'source decoder frame count':'media-fixture-frame-count',
+ 'source AAC exact samples':'media-fixture-aac-count',
+}
+def native_io_category(raw):
+    matches=[]
+    prefix='FAIL native qualification: java.io.IOException: '
+    for line in raw.splitlines():
+        line=re.sub(r'^INSTRUMENTATION_(?:STATUS|RESULT): stream=\s*','',line.strip())
+        if line.startswith(prefix):
+            matches.append(NATIVE_IO_MESSAGES.get(line[len(prefix):]) if len(line)<=512 else None)
+    return matches[0] if len(matches)==1 and matches[0] is not None else 'runtime-io'
+FAILURE_CATEGORIES=frozenset(k for k,_ in FAILURE_RULES)|{"none","timeout","nonzero-exit","unknown-failure","unavailable"}|frozenset(NATIVE_IO_MESSAGES.values())
 GATE_STEPS=("apk-preflight","guest-preflight","fresh-target","install-app","install-test",
             "runner-registration","capture-instrumentation","native-result","post-apk-sha","record-identity")
 
@@ -89,7 +125,8 @@ def failure_category(raw,exit_code,passed=False):
     if passed:return "none"
     if exit_code==124:return "timeout"
     for label,pattern in FAILURE_RULES:
-        if re.search(pattern,raw,re.I):return label
+        if re.search(pattern,raw,re.I):
+            return native_io_category(raw) if label=="runtime-io" else label
     return "nonzero-exit" if exit_code else "unknown-failure"
 
 def summarize(raw:str, exit_code:int)->dict:

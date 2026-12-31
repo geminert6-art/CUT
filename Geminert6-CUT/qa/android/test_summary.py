@@ -1,5 +1,5 @@
 import hashlib,json,os,pathlib,subprocess,tempfile,unittest
-from qualification_summary import REQUIRED,GATE_STEPS,summarize
+from qualification_summary import REQUIRED,GATE_STEPS,summarize,NATIVE_IO_MESSAGES
 class SummaryTest(unittest.TestCase):
  def test_actual_style_markers(self):
   raw='\n'.join('INSTRUMENTATION_STATUS: stream=\nPASS '+x+'\nINSTRUMENTATION_STATUS_CODE: 0' for x in REQUIRED)+'\nINSTRUMENTATION_CODE: -1\n'
@@ -30,6 +30,16 @@ class SummaryTest(unittest.TestCase):
   self.assertTrue(r["failureContext"]["permissionDeniedPhrase"])
   self.assertNotIn("PRIVATE_SYNTHETIC_DETAIL",json.dumps(r))
   self.assertEqual(summarize("Permission Denial: disable hidden API checks",0)["failureCategory"],"framework-hidden-api-denied")
+
+ def test_exact_native_media_categories_no_raw_details(self):
+  for message,category in NATIVE_IO_MESSAGES.items():
+   line="FAIL native qualification: java.io.IOException: "+message
+   for raw in (line, "INSTRUMENTATION_STATUS: stream="+line, "INSTRUMENTATION_STATUS: stream=\n"+line):
+    r=summarize(raw,0);self.assertEqual(r["failureCategory"],category);self.assertFalse(r["passed"])
+  r=summarize("FAIL native qualification: java.io.IOException: /PRIVATE_SYNTHETIC_DETAIL",0)
+  self.assertEqual(r["failureCategory"],"runtime-io");self.assertNotIn("PRIVATE_SYNTHETIC_DETAIL",json.dumps(r))
+  r=summarize("FAIL native qualification: java.io.IOException: Audio start not sample-aligned.\nFAIL native qualification: java.io.IOException: /PRIVATE_SYNTHETIC_DETAIL",0)
+  self.assertEqual(r["failureCategory"],"runtime-io")
 
  def test_emulator_wrapper_fake_adb_classification_and_trace(self):
   # This is a local harness regression test using only an explicitly synthetic
