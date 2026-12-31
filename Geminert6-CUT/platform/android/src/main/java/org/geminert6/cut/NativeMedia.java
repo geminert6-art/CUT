@@ -16,6 +16,9 @@ final class NativeMedia {
     static final int W=1280,H=720,FPS=30,SR=48000,MAX_FRAMES=3600;
     static final long MAX_FILE=256L<<20;
     interface Work { void tick(String status); }
+    enum Phase {PROOF_REPROBE,ADMIT,OUTPUT_STAGE,PLAN,VIDEO_ENCODER_INIT,VIDEO_FRAMES,VIDEO_EOS,AUDIO_ENCODER_INIT,AUDIO_PCM,AUDIO_EOS,MUX,OUTPUT_PROFILE,VIDEO_VERIFY,AUDIO_DECODE,AUDIO_CLOCK,PCM_VERIFY,OUTPUT_SYNC,REVISION_VERIFY,PORTABLE_PACK,PORTABLE_IMPORT,PORTABLE_VERIFY,ACTIVITY_LAUNCH}
+    interface PhaseTrace {void enter(Phase phase);}
+    static void enter(PhaseTrace trace,Phase phase){if(trace!=null)trace.enter(phase);}
     interface Frame { void accept(long index,Image image) throws Exception; }
     static class Cancelled extends IOException { Cancelled(){super("Cancelled");} }
     static void check(AtomicBoolean stop)throws IOException {if(stop.get()||Thread.currentThread().isInterrupted())throw new Cancelled();}
@@ -264,8 +267,10 @@ final class NativeMedia {
     static int shortAt(byte[] samples,int i){return (short)((samples[i]&255)|((samples[i+1]&255)<<8));}
     static void writeShort(byte[] b,int i,int value){b[i]=(byte)value;b[i+1]=(byte)(value>>8);}
     static int amplified(int v,double g){return (int)Math.max(-32768,Math.min(32767,Math.round(v*g)));}
-    static void encodeAudio(JSONArray segments,long samples,Map<String,Original> sources,File tmp,File expectedPCM,AtomicBoolean stop,Work progress)throws Exception{
+    static void encodeAudio(JSONArray segments,long samples,Map<String,Original> sources,File tmp,File expectedPCM,AtomicBoolean stop,Work progress,PhaseTrace trace)throws Exception{
+        enter(trace,Phase.AUDIO_ENCODER_INIT);
         try(Encoder enc=new Encoder(tmp,false,stop);FileOutputStream expected=new FileOutputStream(expectedPCM)){
+            enter(trace,Phase.AUDIO_PCM);
             int segIndex=0;long at=0;byte[] dst=new byte[4096];RandomAccessFile pcm=null;JSONObject active=null;int channels=0;double gain=1;long srcStart=0,sliceStart=0,sliceEnd=0;
             try{
                 while(at<samples){check(stop);
@@ -286,7 +291,7 @@ final class NativeMedia {
                 }
                 expected.getFD().sync();
             }finally{if(pcm!=null)pcm.close();}
-            enc.end(us(samples,SR));
+            enter(trace,Phase.AUDIO_EOS);enc.end(us(samples,SR));
         }
         progress.tick("Audio encoded");
     }
@@ -336,13 +341,19 @@ final class NativeMedia {
         }finally{v.release();a.release();if(mux!=null){if(started)try{mux.stop();}catch(Exception ignored){}mux.release();}}
     }
     static Counts export(JSONObject plan,Map<String,Original> originals,File tempDir,File output,AtomicBoolean stop,Work progress)throws Exception{
+        return export(plan,originals,tempDir,output,stop,progress,null);
+    }
+    static Counts export(JSONObject plan,Map<String,Original> originals,File tempDir,File output,AtomicBoolean stop,Work progress,PhaseTrace trace)throws Exception{
+        enter(trace,Phase.PLAN);
         JSONArray segments=plan.getJSONArray("segments");long frames=plan.getLong("frames"),samples=plan.getLong("samples");
         if(frames<1||frames>MAX_FRAMES||samples!=frames*1600L||segments.length()<1||segments.length()>64)throw fail("Native render plan is outside qualified bounds.");
         File v=new File(tempDir,"video.mp4"),a=new File(tempDir,"audio.mp4"),expectedPCM=new File(tempDir,"expected.pcm"),decodedPCM=new File(tempDir,"decoded.pcm");
         ArrayList<byte[]> evidence=new ArrayList<>();
         try{
             long scanned=0;
+            enter(trace,Phase.VIDEO_ENCODER_INIT);
             try(Encoder enc=new Encoder(v,true,stop)){
+                enter(trace,Phase.VIDEO_FRAMES);
                 for(int si=0;si<segments.length();si++){
                     check(stop);JSONObject s=segments.getJSONObject(si);Original item=originals.get(s.getString("assetId"));if(item==null)throw fail("Missing approved original.");
                     long start=s.getLong("sourceFirstFrame"),end=s.getLong("sourceEndFrame"),first=s.getLong("outputFirstFrame"),last=s.getLong("outputEndFrame");
@@ -354,16 +365,16 @@ final class NativeMedia {
                     });
                     if(decoded!=item.probe.getLong("frames")||evidence.size()!=last)throw fail("Original frames changed or selected cut missing.");
                 }
-                if(evidence.size()!=frames)throw fail("Render frame count mismatch.");enc.end(us(frames,FPS));
+                if(evidence.size()!=frames)throw fail("Render frame count mismatch.");enter(trace,Phase.VIDEO_EOS);enc.end(us(frames,FPS));
             }
-            encodeAudio(segments,samples,originals,a,expectedPCM,stop,progress);
-            combine(v,a,output,stop);check(stop);progress.tick("Decoding the complete export for verification");
-            MediaExtractor ex=open(output);try{if(ex.getTrackCount()!=2)throw fail("Output must contain exactly one AVC and one AAC track.");checkVideo(ex.getTrackFormat(0));checkAudio(ex.getTrackFormat(1));}finally{ex.release();}
-            long actualFrames=video(output,false,stop,(n,im)->{if(n>=evidence.size())throw fail("Unexpected extra video frame.");sameFrame(evidence.get((int)n),frameSignature(im));});
-            Counts decoded=audio(output,1,decodedPCM,stop);
-            if(actualFrames!=frames||Math.abs(decoded.samples-samples)>1024||Math.abs(decoded.audioOffset)>1||decoded.channels!=2)throw fail("Independent decoded export duration differs.");
-            sameAudio(expectedPCM,decodedPCM,stop);
-            try(RandomAccessFile f=new RandomAccessFile(output,"rw")){f.getFD().sync();}
+            encodeAudio(segments,samples,originals,a,expectedPCM,stop,progress,trace);
+            enter(trace,Phase.MUX);combine(v,a,output,stop);check(stop);progress.tick("Decoding the complete export for verification");
+            enter(trace,Phase.OUTPUT_PROFILE);MediaExtractor ex=open(output);try{if(ex.getTrackCount()!=2)throw fail("Output must contain exactly one AVC and one AAC track.");checkVideo(ex.getTrackFormat(0));checkAudio(ex.getTrackFormat(1));}finally{ex.release();}
+            enter(trace,Phase.VIDEO_VERIFY);long actualFrames=video(output,false,stop,(n,im)->{if(n>=evidence.size())throw fail("Unexpected extra video frame.");sameFrame(evidence.get((int)n),frameSignature(im));});
+            enter(trace,Phase.AUDIO_DECODE);Counts decoded=audio(output,1,decodedPCM,stop);
+            enter(trace,Phase.AUDIO_CLOCK);if(actualFrames!=frames||Math.abs(decoded.samples-samples)>1024||Math.abs(decoded.audioOffset)>1||decoded.channels!=2)throw fail("Independent decoded export duration differs.");
+            enter(trace,Phase.PCM_VERIFY);sameAudio(expectedPCM,decodedPCM,stop);
+            enter(trace,Phase.OUTPUT_SYNC);try(RandomAccessFile f=new RandomAccessFile(output,"rw")){f.getFD().sync();}
             decoded.frames=actualFrames;return decoded;
         }catch(Exception e){ if(output.isFile())output.delete();throw e; }
         finally{v.delete();a.delete();expectedPCM.delete();decodedPCM.delete();}

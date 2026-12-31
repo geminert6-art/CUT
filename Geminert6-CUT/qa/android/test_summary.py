@@ -1,5 +1,5 @@
 import hashlib,json,os,pathlib,subprocess,tempfile,unittest
-from qualification_summary import REQUIRED,GATE_STEPS,summarize,NATIVE_IO_MESSAGES
+from qualification_summary import REQUIRED,GATE_STEPS,summarize,NATIVE_IO_MESSAGES,EXPORT_STAGES
 class SummaryTest(unittest.TestCase):
  def test_actual_style_markers(self):
   raw='\n'.join('INSTRUMENTATION_STATUS: stream=\nPASS '+x+'\nINSTRUMENTATION_STATUS_CODE: 0' for x in REQUIRED)+'\nINSTRUMENTATION_CODE: -1\n'
@@ -49,6 +49,13 @@ class SummaryTest(unittest.TestCase):
   self.assertFalse(r["passed"])
   for altered in (row+" private=SECRET",row+"\n"+row,row.replace("decodedSamples=153600","decodedSamples=99999999")):
    r=summarize(prefix+altered,0);self.assertIsNone(r["failureContext"]["aacClock"]);self.assertNotIn("SECRET",json.dumps(r))
+
+ def test_export_stage_prefix_is_bounded_not_success(self):
+  raw="\n".join("INSTRUMENTATION_STATUS: stream=CUT_EXPORT_STAGE_V1 "+stage for stage in EXPORT_STAGES)
+  r=summarize(raw+"\nINSTRUMENTATION_CODE: -1\n",0)
+  self.assertEqual(r["failureContext"]["exportStages"],list(EXPORT_STAGES));self.assertFalse(r["passed"])
+  for trace in ("CUT_EXPORT_STAGE_V1 PROOF_REPROBE\nCUT_EXPORT_STAGE_V1 PLAN","CUT_EXPORT_STAGE_V1 PROOF_REPROBE\nCUT_EXPORT_STAGE_V1 PROOF_REPROBE","CUT_EXPORT_STAGE_V1 PROOF_REPROBE SECRET_PATH","CUT_EXPORT_STAGE_V1 SECRET_PATH"):
+   r=summarize(trace,0);self.assertIsNone(r["failureContext"]["exportStages"]);self.assertNotIn("SECRET_PATH",json.dumps(r))
 
  def test_emulator_wrapper_fake_adb_classification_and_trace(self):
   # This is a local harness regression test using only an explicitly synthetic

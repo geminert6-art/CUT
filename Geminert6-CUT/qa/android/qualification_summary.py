@@ -42,6 +42,7 @@ FAILURE_RULES=(
  ("runtime-permission-denied",r"\bPermission denied\b|\bEACCES\b|\bOperation not permitted\b|\bEPERM\b"),
  ("runtime-read-only",r"Read-only file system|EROFS"),
  ("runtime-file-missing",r"No such file or directory|FileNotFoundException"),
+ ("media-cancelled",r"(?m)^(?:INSTRUMENTATION_(?:STATUS|RESULT): stream=\s*)?\s*FAIL native qualification: org\.geminert6\.cut\.NativeMedia\$Cancelled: Cancelled\s*$"),
  ("runtime-io",r"IOException"),
  ("framework-instrumentation-aborted",r"INSTRUMENTATION_ABORTED"),
  ("framework-instrumentation-failed",r"INSTRUMENTATION_FAILED"),
@@ -74,6 +75,52 @@ NATIVE_IO_MESSAGES={
  'Native decoded audio duration differs from the declared presentation; a codec/priming-qualified conversion is required.':'media-aac-duration',
  'source decoder frame count':'media-fixture-frame-count',
  'source AAC exact samples':'media-fixture-aac-count',
+ 'Cancelled':'media-cancelled',
+ 'Invalid YUV plane geometry.':'media-yuv-source-geometry',
+ 'Flexible encoder input unavailable.':'media-encoder-flexible-input',
+ 'Invalid encoder plane geometry.':'media-encoder-plane-geometry',
+ 'Encoder destination already exists.':'media-encoder-destination-exists',
+ 'Device lacks a qualified H.264 encoder.':'media-avc-encoder-unavailable',
+ 'Encoder changed output format after start.':'media-encoder-format-change',
+ 'Encoded packet timing is not monotonic.':'media-encoded-packet-timing',
+ 'Encoder output unavailable.':'media-encoder-output-buffer',
+ 'Encoded packet cap reached.':'media-encoded-packet-cap',
+ 'Native encoder stalled.':'media-encoder-stalled',
+ 'Native encoder buffer too small.':'media-avc-input-buffer',
+ 'AAC input buffer too small.':'media-aac-input-buffer',
+ 'Encoder did not complete.':'media-encoder-eos',
+ 'Encoder emitted no media.':'media-encoder-no-output',
+ 'Approved original audio cannot be read.':'media-original-audio-unavailable',
+ 'Audio plan has empty output segment.':'media-audio-plan-empty',
+ 'Plan exceeds decoded audio.':'media-audio-plan-source-range',
+ 'Independent decoded output differs from selected source video planes.':'media-export-video-signature',
+ 'AAC sample length differs.':'media-export-aac-length',
+ 'AAC verification found a shifted or materially different audio window.':'media-export-aac-alignment',
+ 'Non-silent AAC priming/padding would change the selected timeline.':'media-export-aac-audible-padding',
+ 'Export destination already exists.':'media-mux-destination-exists',
+ 'Unexpected encoder tracks.':'media-mux-encoder-track-count',
+ 'Invalid encoded sample.':'media-mux-packet-size',
+ 'Truncated encoded sample.':'media-mux-packet-truncated',
+ 'Output exceeds file cap.':'media-mux-output-size-cap',
+ 'Native render plan is outside qualified bounds.':'media-render-plan-bounds',
+ 'Missing approved original.':'media-render-source-missing',
+ 'Non-exact native frame mapping.':'media-render-frame-map',
+ 'Too many repeated source decoding passes; shorten this native render.':'media-render-source-pass-cap',
+ 'Out-of-order selected output frame.':'media-render-frame-order',
+ 'Original frames changed or selected cut missing.':'media-render-source-cut-mismatch',
+ 'Render frame count mismatch.':'media-render-count',
+ 'Output must contain exactly one AVC and one AAC track.':'media-export-track-count',
+ 'Unexpected extra video frame.':'media-export-extra-video-frame',
+ 'Independent decoded export duration differs.':'media-export-clock',
+ 'Unqualified AAC edit metadata.':'media-aac-edit-metadata',
+ 'private fixture dir unavailable':'journal-private-entry',
+ 'source AAC exact reference byte count':'media-fixture-pcm-reference-size',
+ 'edited exact frame plan':'media-fixture-edit-plan-count',
+ 'native work directory unavailable':'native-fixture-workdir',
+ 'native decoded frames':'media-fixture-export-frame-count',
+ 'portable round-trip differs':'native-portable-roundtrip-differs',
+ 'actual Activity launch failed':'native-activity-launch',
+
 }
 def native_io_category(raw):
     matches=[]
@@ -121,6 +168,22 @@ def aac_clock(raw):
             rows.append(safe_aac_clock(dict(zip(AAC_CLOCK_BOUNDS,map(int,m.groups())))) if m else None)
     return rows[0] if len(rows)==1 and rows[0] is not None else None
 
+
+EXPORT_STAGES=('PROOF_REPROBE','ADMIT','OUTPUT_STAGE','PLAN','VIDEO_ENCODER_INIT','VIDEO_FRAMES','VIDEO_EOS','AUDIO_ENCODER_INIT','AUDIO_PCM','AUDIO_EOS','MUX','OUTPUT_PROFILE','VIDEO_VERIFY','AUDIO_DECODE','AUDIO_CLOCK','PCM_VERIFY','OUTPUT_SYNC','REVISION_VERIFY','PORTABLE_PACK','PORTABLE_IMPORT','PORTABLE_VERIFY','ACTIVITY_LAUNCH')
+def safe_export_stages(v):
+    if not isinstance(v,list) or not 1<=len(v)<=len(EXPORT_STAGES):return None
+    if any(type(x) is not str for x in v) or v!=list(EXPORT_STAGES[:len(v)]):return None
+    return list(v)
+def export_stage_context(raw):
+    rows=[]
+    for line in raw.splitlines():
+        line=re.sub(r'^INSTRUMENTATION_(?:STATUS|RESULT): stream=\s*','',line.strip())
+        if line.startswith('CUT_EXPORT_STAGE_V1'):
+            m=re.fullmatch(r'CUT_EXPORT_STAGE_V1 ([A-Z_]{1,32})',line)
+            if not m or len(rows)>=len(EXPORT_STAGES):return None
+            rows.append(m.group(1))
+    return safe_export_stages(rows)
+
 def failure_context(raw):
     facts={k:bool(re.search(p,raw,re.I|re.M)) for k,p in CONTEXT_PATTERNS.items()}
     op='unknown'
@@ -130,13 +193,13 @@ def failure_context(raw):
         if not re.search(denied,line,re.I):continue
         m=re.search(r'\b('+'|'.join(PERMISSION_OPS)+r')(?:(?:\s+failed:)|(?:\s+[/\(])|(?:\s*:\s*)|(?:\()|(?:\s+\d+))',line,re.I)
         if m:op=m.group(1).lower();break
-    return {**facts,'permissionOperation':op,'resultCodeCount':min(16,len(re.findall(r'^INSTRUMENTATION_CODE:\s*-?\d+\s*$',raw,re.M))),'aacClock':aac_clock(raw)}
+    return {**facts,'permissionOperation':op,'resultCodeCount':min(16,len(re.findall(r'^INSTRUMENTATION_CODE:\s*-?\d+\s*$',raw,re.M))),'aacClock':aac_clock(raw),'exportStages':export_stage_context(raw)}
 def safe_failure_context(v):
     if not isinstance(v,dict) or any(type(v.get(k)) is not bool for k in CONTEXT_PATTERNS):return None
     if v.get('permissionOperation') not in ('unknown',*PERMISSION_OPS):return None
     count=v.get('resultCodeCount')
     if type(count) is not int or not 0<=count<=16:return None
-    return {**{k:v[k] for k in CONTEXT_PATTERNS},'permissionOperation':v['permissionOperation'],'resultCodeCount':count,'aacClock':safe_aac_clock(v.get('aacClock')) if v['nativeFailureMarker'] else None}
+    return {**{k:v[k] for k in CONTEXT_PATTERNS},'permissionOperation':v['permissionOperation'],'resultCodeCount':count,'aacClock':safe_aac_clock(v.get('aacClock')) if v['nativeFailureMarker'] else None,'exportStages':safe_export_stages(v.get('exportStages'))}
 
 def failure_category(raw,exit_code,passed=False):
     if passed:return "none"
