@@ -232,6 +232,8 @@ func (h *host) current() (state, error) {
 	if e != nil {
 		return state{}, e
 	}
+	_, hpStatic := h.static["/highprofile/editor.html"]
+	caps["highEditor"] = h.High != nil && hpStatic
 	caps["captions"] = true
 	caps["captionCompanion"] = true
 	caps["captionMux"] = h.Tools.MovText
