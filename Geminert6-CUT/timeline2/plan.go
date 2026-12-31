@@ -33,6 +33,8 @@ type VisualInterval struct {
 	OutputEndFrame   int64  `json:"outputEndFrame"`
 	Speed            Time   `json:"speed"`
 	Rotation         int    `json:"rotation"`
+	// Nil means the original opaque contain edit; older plan bytes stay stable.
+	Edit *VideoEdit `json:"edit,omitempty"`
 }
 type AudioInterval struct {
 	TrackID           string `json:"trackId"`
@@ -154,8 +156,14 @@ func (d Document) Plan() (Plan, error) {
 			on := t.Enabled && c.Enabled
 			q := Placement{TrackID: t.ID, ClipID: c.ID, AssetID: c.AssetID, Kind: t.Kind, Enabled: on, At: c.At, End: end, OutputFirstFrame: lo, OutputEndFrame: hi}
 			if t.Kind == "video" {
-				if src.Video == nil || c.Video == nil || c.Audio != nil || c.Video.Fit != "contain" || c.Video.OpacityPermille != 1000 || hi <= lo {
+				if src.Video == nil || c.Video == nil || c.Audio != nil || hi <= lo {
 					return Plan{}, bad("unsupported video edit or zero output frames")
+				}
+				if !c.Video.canonicalBlocks() {
+					return Plan{}, bad("omit identity video edit blocks")
+				}
+				if _, e := c.Video.Geometry(src.Video.Width, src.Video.Height, src.Video.Rotation, f.Width, f.Height); e != nil {
+					return Plan{}, e
 				}
 				start, endf, e := sourceRange(*src.Video, c)
 				if e != nil {
@@ -170,7 +178,7 @@ func (d Document) Plan() (Plan, error) {
 					return Plan{}, e
 				}
 				if on {
-					p.Visuals = append(p.Visuals, VisualInterval{TrackID: t.ID, TrackOrder: order, ClipID: c.ID, AssetID: c.AssetID, VideoStream: src.Video.Stream, SourceStart: c.Start, SourceEnd: c.End, SourceFirstFrame: start, SourceEndFrame: endf, OutputFirstFrame: lo, OutputEndFrame: hi, Speed: c.Speed, Rotation: src.Video.Rotation})
+					p.Visuals = append(p.Visuals, VisualInterval{TrackID: t.ID, TrackOrder: order, ClipID: c.ID, AssetID: c.AssetID, VideoStream: src.Video.Stream, SourceStart: c.Start, SourceEnd: c.End, SourceFirstFrame: start, SourceEndFrame: endf, OutputFirstFrame: lo, OutputEndFrame: hi, Speed: c.Speed, Rotation: src.Video.Rotation, Edit: c.Video.planEdit()})
 				}
 			} else {
 				if src.Audio == nil || c.Video != nil || c.Audio == nil || c.Speed != one || c.Audio.RateMode != "none" || !gain(c.Audio.GainMilliDB) || c.Audio.PanPermille != 0 || c.Audio.FadeIn != zero || c.Audio.FadeOut != zero || !sampleGrid(c.At) || !sampleGrid(c.Start) || !sampleGrid(c.End) {
@@ -210,6 +218,7 @@ func (d Document) Plan() (Plan, error) {
 
 type FrameMap struct {
 	base, step          *big.Rat
+	fast                affineFrameClock
 	first, last, lo, hi int64
 	direct              bool
 }
@@ -234,7 +243,12 @@ func NewFrameMap(s VisualInterval, v Video, outputRate Time) (FrameMap, error) {
 	}
 	base := mul(s.SourceStart, *v.FrameRate)
 	step := new(big.Rat).Quo(mul(s.Speed, *v.FrameRate), outputRate.Rat())
-	return FrameMap{base: base, step: step, first: a, last: b - 1, lo: s.OutputFirstFrame, hi: s.OutputEndFrame, direct: base.IsInt() && step.Cmp(one.Rat()) == 0}, nil
+	direct := base.IsInt() && step.Cmp(one.Rat()) == 0
+	m := FrameMap{base: base, step: step, first: a, last: b - 1, lo: s.OutputFirstFrame, hi: s.OutputEndFrame, direct: direct}
+	if !direct {
+		m.fast = makeAffineClock(base, step, m.hi-m.lo)
+	}
+	return m, nil
 }
 func (m FrameMap) SourceAt(outputFrame int64) (int64, error) {
 	if m.base == nil || m.step == nil || outputFrame < m.lo || outputFrame >= m.hi {
@@ -244,6 +258,8 @@ func (m FrameMap) SourceAt(outputFrame int64) (int64, error) {
 	var i int64
 	if m.direct {
 		i = m.first + diff
+	} else if m.fast.den != 0 {
+		i = (m.fast.base + diff*m.fast.step) / m.fast.den
 	} else {
 		r := new(big.Rat).Mul(m.step, sec(diff).Rat())
 		r.Add(r, m.base)
@@ -292,7 +308,7 @@ func (d Document) DirectCutPlan() (Plan, error) {
 	track := p.Visuals[0].TrackID
 	for _, s := range p.Visuals {
 		v := src[s.AssetID].Video
-		if s.TrackID != track || s.OutputFirstFrame != cursor || s.Speed != one || v.Rotation != 0 || v.FirstPTSTicks != 0 || v.Width != p.Width || v.Height != p.Height || *v.FrameRate != p.FrameRate || !mul(s.SourceStart, *v.FrameRate).IsInt() || !mul(s.SourceEnd, *v.FrameRate).IsInt() || s.SourceEndFrame-s.SourceFirstFrame != s.OutputEndFrame-s.OutputFirstFrame {
+		if s.Edit != nil || s.TrackID != track || s.OutputFirstFrame != cursor || s.Speed != one || v.Rotation != 0 || v.FirstPTSTicks != 0 || v.Width != p.Width || v.Height != p.Height || *v.FrameRate != p.FrameRate || !mul(s.SourceStart, *v.FrameRate).IsInt() || !mul(s.SourceEnd, *v.FrameRate).IsInt() || s.SourceEndFrame-s.SourceFirstFrame != s.OutputEndFrame-s.OutputFirstFrame {
 			return Plan{}, bad("direct adapter requires contiguous one-layer exact-rate/geometry frame cuts")
 		}
 		cursor = s.OutputEndFrame

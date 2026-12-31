@@ -196,6 +196,8 @@ func TestRecoveredHighImportActualChunks(t *testing.T) {
 	}
 	t.Logf("verified actual authenticated A/V download: %d frames, %d stereo sample pairs, %d bytes", rv.Receipt.Frames, rv.Receipt.PresentedSamples, rv.Receipt.Bytes)
 
+	testPinnedStyledAVDownload(t, r, post)
+
 	// Corrupt only an owned synthetic derivative; the selected source must
 	// remain available and no stale proxy may be served or silently reused.
 	previous := s.SourceViews[0].Proxy

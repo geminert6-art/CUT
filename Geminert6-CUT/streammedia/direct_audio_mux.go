@@ -8,7 +8,7 @@ import (
 )
 
 func muxDirectPCM(ctx context.Context, t DirectTools, videoPath, pcmPath, outputPath string, fps, maxOutputBytes int64) error {
-	if ctx == nil || (fps != 30 && fps != 240) || maxOutputBytes < 1 || !filepath.IsAbs(videoPath) || !filepath.IsAbs(pcmPath) || !filepath.IsAbs(outputPath) {
+	if ctx == nil || !QualifiedDirectAVRate(fps) || maxOutputBytes < 1 || !filepath.IsAbs(videoPath) || !filepath.IsAbs(pcmPath) || !filepath.IsAbs(outputPath) {
 		return audioFail("unsupported direct A/V profile")
 	}
 	a := append(directBase(), localMOVArgs(videoPath, false)...)

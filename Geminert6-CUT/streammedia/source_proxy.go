@@ -39,16 +39,30 @@ type SourceProxyOptions struct {
 	ExpectedPCM                                                         *PCMEvidence
 }
 
+func proxyClock(source int64) (int64, int64) {
+	if !QualifiedDirectRate(source) {
+		return 0, 0
+	}
+	for _, rate := range []int64{30, 25, 24} {
+		if source >= rate && source%rate == 0 {
+			return rate, source / rate
+		}
+	}
+	return 0, 0
+}
 func (e SourceProxyEvidence) ValidFor(src timeline2.Source, hash string) bool {
 	if src.AssetID != e.AssetID || hash != e.SourceSHA256 || !validDigest(hash) || !validDigest(e.SHA256) || e.Bytes < 1 {
 		return false
 	}
 	if src.Video != nil && src.Audio == nil {
 		v := src.Video
-		if v.FrameRate == nil || v.FrameRate.Denominator != 1 || (v.FrameRate.Numerator != 30 && v.FrameRate.Numerator != 240) || e.SourceFrameRate == nil || *e.SourceFrameRate != *v.FrameRate || e.FrameRate == nil || *e.FrameRate != (timeline2.Time{Numerator: 30, Denominator: 1}) {
+		if v.FrameRate == nil || v.FrameRate.Denominator != 1 || !QualifiedDirectRate(v.FrameRate.Numerator) || e.SourceFrameRate == nil || *e.SourceFrameRate != *v.FrameRate || e.FrameRate == nil {
 			return false
 		}
-		step := v.FrameRate.Numerator / 30
+		fps, step := proxyClock(v.FrameRate.Numerator)
+		if step == 0 || *e.FrameRate != (timeline2.Time{Numerator: fps, Denominator: 1}) {
+			return false
+		}
 		w960, h960, _ := proxyGeometry(*v, 960)
 		w1280, h1280, _ := proxyGeometry(*v, 1280)
 		if !((e.Width == w960 && e.Height == h960) || (e.Width == w1280 && e.Height == h1280)) || v.PixelAspect != (timeline2.Time{Numerator: 1, Denominator: 1}) {
@@ -74,15 +88,15 @@ func proxyGeometry(v timeline2.Video, long int) (int, int, error) {
 	}
 	return max(2, (v.Width*long/v.Height)/2*2), long, nil
 }
-func encodeVideoProxy(ctx context.Context, t DirectTools, a DirectAsset, v timeline2.Video, w, h int, step int64, dst io.Writer) error {
+func encodeVideoProxy(ctx context.Context, t DirectTools, a DirectAsset, v timeline2.Video, w, h int, step, fps int64, dst io.Writer) error {
 	args := append(directBase(), localMOVArgs(a.Path, false)...)
-	filter := fmt.Sprintf("select=not(mod(n\\,%d)),setpts=N/(30*TB),scale=%d:%d:flags=area,setsar=1,format=yuv420p", step, w, h)
-	args = append(args, "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", filter, "-r", "30", "-fps_mode", "cfr", "-enc_time_base:v", "1/30", "-c:v", "libx264", "-preset", "veryfast", "-threads", "2", "-crf", "21", "-bf", "0", "-g", "60", "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv", "-video_track_timescale", "30000", "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+frag_keyframe+delay_moov+default_base_moof", "-f", "mp4", "pipe:1")
+	filter := fmt.Sprintf("select=not(mod(n\\,%d)),setpts=N/(%d*TB),scale=%d:%d:flags=area,setsar=1,format=yuv420p", step, fps, w, h)
+	args = append(args, "-map", "0:v:0", "-an", "-sn", "-dn", "-vf", filter, "-r", fmt.Sprint(fps), "-fps_mode", "cfr", "-enc_time_base:v", fmt.Sprintf("1/%d", fps), "-c:v", "libx264", "-preset", "veryfast", "-threads", "2", "-crf", "21", "-bf", "0", "-g", "60", "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv", "-video_track_timescale", fmt.Sprint(fps*1000), "-map_metadata", "-1", "-map_chapters", "-1", "-movflags", "+frag_keyframe+delay_moov+default_base_moof", "-f", "mp4", "pipe:1")
 	return directRun(ctx, t.FFmpeg, dst, args)
 }
-func verifyVideoProxy(ctx context.Context, t DirectTools, a DirectAsset, v timeline2.Video, path string, w, h int, step, n int64) error {
-	rate := timeline2.Time{Numerator: 30, Denominator: 1}
-	pv := timeline2.Video{Stream: 0, Width: w, Height: h, FrameRate: &rate, TimeBase: timeline2.Time{Numerator: 1, Denominator: 30000}, FrameCount: n}
+func verifyVideoProxy(ctx context.Context, t DirectTools, a DirectAsset, v timeline2.Video, path string, w, h int, step, n, fps int64) error {
+	rate := timeline2.Time{Numerator: fps, Denominator: 1}
+	pv := timeline2.Video{Stream: 0, Width: w, Height: h, FrameRate: &rate, TimeBase: timeline2.Time{Numerator: 1, Denominator: fps * 1000}, FrameCount: n}
 	const size = 64 * 36 * 3
 	filter := fmt.Sprintf("scale=%d:%d:flags=area,scale=64:36:flags=area", w, h)
 	for _, raw := range []bool{false, true} {
@@ -249,13 +263,16 @@ func BuildSourceProxy(ctx context.Context, t DirectTools, asset DirectAsset, src
 	}
 	ev := SourceProxyEvidence{AssetID: src.AssetID, SourceSHA256: sha}
 	var w, h int
-	var step, count int64
+	var step, count, fps int64
 	if src.Video != nil && src.Audio == nil {
 		v := *src.Video
-		if v.FrameRate == nil || v.FrameRate.Denominator != 1 || (v.FrameRate.Numerator != 30 && v.FrameRate.Numerator != 240) || v.Stream != 0 || v.Codec != "h264" || v.Color != "bt709" || v.BitDepth != 8 || v.Rotation != 0 || v.FirstPTSTicks != 0 || v.Timing != "cfr" || v.PTSIndex != nil || v.FrameCount < 1 || v.FrameCount > timeline2.MaxFrames {
+		if v.FrameRate == nil || v.FrameRate.Denominator != 1 || !QualifiedDirectRate(v.FrameRate.Numerator) || v.Stream != 0 || v.Codec != "h264" || v.Color != "bt709" || v.BitDepth != 8 || v.Rotation != 0 || v.FirstPTSTicks != 0 || v.Timing != "cfr" || v.PTSIndex != nil || v.FrameCount < 1 || v.FrameCount > timeline2.MaxFrames {
 			return z, directFail("unsupported video proxy profile")
 		}
-		step = v.FrameRate.Numerator / 30
+		fps, step = proxyClock(v.FrameRate.Numerator)
+		if step == 0 {
+			return z, directFail("unqualified source proxy clock")
+		}
 		count = (v.FrameCount + step - 1) / step
 		if o.MaxDecodedFrames < 1 || 5*v.FrameCount+4*count > o.MaxDecodedFrames {
 			return z, directFail("source proxy decode budget exceeded")
@@ -269,7 +286,7 @@ func BuildSourceProxy(ctx context.Context, t DirectTools, asset DirectAsset, src
 				return z, e
 			}
 		}
-		sr, pr := *v.FrameRate, timeline2.Time{Numerator: 30, Denominator: 1}
+		sr, pr := *v.FrameRate, timeline2.Time{Numerator: fps, Denominator: 1}
 		ev.Kind = "video"
 		ev.MIME = "video/mp4"
 		ev.Width = w
@@ -309,7 +326,7 @@ func BuildSourceProxy(ctx context.Context, t DirectTools, asset DirectAsset, src
 	cw := &cappedWriter{w: f, left: o.MaxProxyBytes}
 	var pcm PCMEvidence
 	if ev.Kind == "video" {
-		e = encodeVideoProxy(ctx, t, asset, *src.Video, w, h, step, cw)
+		e = encodeVideoProxy(ctx, t, asset, *src.Video, w, h, step, fps, cw)
 	} else {
 		pcm, e = encodePCMProxy(ctx, t, asset, *src.Audio, o, cw)
 		if e == nil {
@@ -333,7 +350,7 @@ func BuildSourceProxy(ctx context.Context, t DirectTools, asset DirectAsset, src
 		return z, directFail("proxy identity differs")
 	}
 	if ev.Kind == "video" {
-		e = verifyVideoProxy(ctx, t, asset, *src.Video, dest, w, h, step, count)
+		e = verifyVideoProxy(ctx, t, asset, *src.Video, dest, w, h, step, count, fps)
 	} else {
 		e = verifyPCMProxy(ctx, t, dest, pcm)
 	}

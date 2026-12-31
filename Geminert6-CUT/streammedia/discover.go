@@ -44,8 +44,8 @@ func DiscoverDirectVideo(ctx context.Context, ffprobe, path string, maxFrames in
 	}
 	s := m.Streams[0]
 	rate, e := timeline.ParseTime(s.Rate)
-	if e != nil || rate.Denominator != 1 || (rate.Numerator != 30 && rate.Numerator != 240) {
-		return z, directFail("direct import currently requires qualified integer 30 or 240 fps")
+	if e != nil || rate.Denominator != 1 || !QualifiedDirectRate(rate.Numerator) {
+		return z, directFail("direct import requires qualified integer CFR rate")
 	}
 	base, e := timeline.ParseTime(s.Base)
 	if e != nil {

@@ -1,0 +1,19 @@
+{
+  "version": 2,
+  "cues": [{
+    "id": "10000000-0000-4000-8000-000000000137",
+    "start": {"numerator":1,"denominator":120}, "end": {"numerator":1,"denominator":24},
+    "text": "First light",
+    "style": {
+      "fontId":"dejavu-sans", "fontSizeBps":560, "lineHeightBps":12600, "textColor":"#ffffffff",
+      "outline":{"enabled":true,"widthMilliEm":35,"color":"#101923ff"},
+      "shadow":{"enabled":true,"offsetXMilliEm":45,"offsetYMilliEm":55,"blurMilliEm":35,"color":"#091025cc"},
+      "background":{"enabled":true,"color":"#173954e6","paddingXMilliEm":220,"paddingYMilliEm":150,"radiusMilliEm":100},
+      "position":{"xBps":5000,"yBps":7800,"anchor":"bottom-center","align":"center","maxWidthBps":9000,"direction":"ltr"},
+      "animation":{"keyframes":[
+        {"offset":{"numerator":0,"denominator":1},"opacityBps":8200,"offsetXBps":0,"offsetYBps":100,"scaleBps":9800,"easing":"linear"},
+        {"offset":{"numerator":1,"denominator":60},"opacityBps":10000,"offsetXBps":0,"offsetYBps":0,"scaleBps":10000,"easing":"ease-in-out"}
+      ]}
+    }
+  }]
+}

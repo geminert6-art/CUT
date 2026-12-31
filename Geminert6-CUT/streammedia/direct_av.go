@@ -40,7 +40,7 @@ func AdmitDirectAV(d timeline2.Document, o DirectAVOptions) (DirectAVAdmission, 
 	if e != nil {
 		return z, e
 	}
-	if p.Frames > o.MaxFrames || p.Samples < 1 || p.Samples > MaxDirectAVSamples || len(p.Placements) > o.MaxClips || p.FrameRate.Denominator != 1 || (p.FrameRate.Numerator != 30 && p.FrameRate.Numerator != 240) || p.Samples != p.Frames*48000/p.FrameRate.Numerator {
+	if p.Frames > o.MaxFrames || p.Samples < 1 || p.Samples > MaxDirectAVSamples || len(p.Placements) > o.MaxClips || p.FrameRate.Denominator != 1 || !QualifiedDirectAVRate(p.FrameRate.Numerator) || p.Samples != p.Frames*48000/p.FrameRate.Numerator {
 		return z, audioFail("A/V project outside qualified exact short profile")
 	}
 	exact, e := timeline.Frames(p.Frames, p.FrameRate)
@@ -126,12 +126,22 @@ func AdmitDirectAV(d timeline2.Document, o DirectAVOptions) (DirectAVAdmission, 
 	if _, e = vd.DirectCutPlan(); e != nil {
 		return z, e
 	}
+	styled, e := admitStyled(d, p, o.StyledCaptions)
+	if e != nil {
+		return z, e
+	}
 	var reserved int64
 	for _, n := range []int64{o.MaxSpoolBytes, o.MaxOutputBytes, o.MaxOutputBytes, pcmBytes, o.MuxReserveBytes} {
 		if n < 1 || reserved > math.MaxInt64-n {
 			return z, audioFail("A/V reservation arithmetic overflow")
 		}
 		reserved += n
+	}
+	if styled != nil {
+		if reserved > math.MaxInt64-StyledCaptionScratch {
+			return z, audioFail("styled reservation overflow")
+		}
+		reserved += StyledCaptionScratch
 	}
 	return DirectAVAdmission{p, vd, asList, pcmBytes, pcmWork, work, reserved}, nil
 }
@@ -223,7 +233,11 @@ func RenderDirectAV(ctx context.Context, t DirectTools, d timeline2.Document, re
 		if e := stable(); e != nil {
 			return nil, e
 		}
-		if path != r.dir || n != o.MaxSpoolBytes+o.MaxOutputBytes {
+		want := o.MaxSpoolBytes + o.MaxOutputBytes
+		if o.StyledCaptions != nil {
+			want += StyledCaptionScratch
+		}
+		if path != r.dir || n != want {
 			return nil, audioFail("unexpected nested video reservation")
 		}
 		return func() {}, nil
@@ -371,6 +385,10 @@ func RenderDirectAV(ctx context.Context, t DirectTools, d timeline2.Document, re
 	}
 	if e = ctx.Err(); e != nil {
 		return nil, e
+	}
+	r.Styled = video.Styled
+	if o.StyledCaptions != nil && r.Styled == nil {
+		return nil, audioFail("missing styled proof")
 	}
 	r.SHA256 = h
 	r.Bytes = i.Size()

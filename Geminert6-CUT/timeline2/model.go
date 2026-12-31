@@ -150,8 +150,11 @@ type Source struct {
 	Audio   *Audio `json:"audio,omitempty"`
 }
 type VideoEdit struct {
-	Fit             string `json:"fit"`
-	OpacityPermille int    `json:"opacityPermille"`
+	Fit             string         `json:"fit"`
+	OpacityPermille int            `json:"opacityPermille"`
+	Crop            *CropEdit      `json:"crop,omitempty"`
+	Transform       *TransformEdit `json:"transform,omitempty"`
+	Color           *ColorEdit     `json:"color,omitempty"`
 }
 type AudioEdit struct {
 	Muted       bool   `json:"muted"`
@@ -208,7 +211,7 @@ func outputRate(t Time) bool {
 	}
 	if t.Denominator == 1 {
 		switch t.Numerator {
-		case 24, 25, 30, 48, 50, 60, 100, 120, 240:
+		case 24, 25, 30, 48, 50, 60, 100, 120, 144, 240:
 			return true
 		}
 	}

@@ -126,6 +126,10 @@ func RenameTrack(id, name string) Edit {
 	}
 }
 func InsertClip(trackID string, c Clip) Edit {
+	if c.Video != nil {
+		n := c.Video.normalized()
+		c.Video = &n
+	}
 	return func(d *Document) error {
 		i, e := findTrack(d, trackID)
 		if e != nil {

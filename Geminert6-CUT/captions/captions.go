@@ -49,7 +49,10 @@ func validText(s string) bool {
 	return len(strings.Split(s, "\n")) <= 4
 }
 func (t Track) Validate(durationMS int64) error {
-	if t.Version != 1 || t.Cues == nil || len(t.Cues) > MaxCues || durationMS < 0 || durationMS > MaxDurationMS {
+	return t.validateWithin(durationMS, MaxDurationMS)
+}
+func (t Track) validateWithin(durationMS, maxDuration int64) error {
+	if t.Version != 1 || t.Cues == nil || len(t.Cues) > MaxCues || durationMS < 0 || durationMS > maxDuration {
 		return errors.New("invalid caption track or project duration")
 	}
 	end := int64(0)
@@ -212,6 +215,16 @@ func splitBlocks(s string) [][]string {
 // ParseSidecar accepts plain basic subtitles. Styling/regions and timing
 // settings need separate user-visible support and are rejected, not dropped.
 func ParseSidecar(b []byte, format string, durationMS int64) (Track, error) {
+	return parseSidecar(b, format, durationMS, MaxDurationMS, false)
+}
+
+// ParseHighPlainSidecar reads the same bounded plain subset over a four-hour
+// timeline. Unlike the R0 importer, it refuses markup and arbitrary WebVTT
+// region/cue identifiers rather than treating them as styled content.
+func ParseHighPlainSidecar(b []byte, format string, durationMS int64) (Track, error) {
+	return parseSidecar(b, format, durationMS, 4*60*60*1000, true)
+}
+func parseSidecar(b []byte, format string, durationMS, maxDuration int64, high bool) (Track, error) {
 	t := Empty()
 	if len(b) > MaxBytes || !utf8.Valid(b) {
 		return Track{}, errors.New("invalid or oversized caption file")
@@ -242,6 +255,8 @@ func ParseSidecar(b []byte, format string, durationMS int64) (Track, error) {
 				if _, e := strconv.Atoi(block[0]); e != nil {
 					return Track{}, errors.New("invalid SRT cue number")
 				}
+			} else if high && block[0] != strconv.Itoa(len(t.Cues)+1) {
+				return Track{}, errors.New("named WebVTT cues, annotations and style blocks are not supported")
 			} else if block[0] == "STYLE" || block[0] == "REGION" || strings.HasPrefix(block[0], "NOTE") {
 				return Track{}, errors.New("styled/annotated WebVTT is unsupported")
 			}
@@ -263,6 +278,9 @@ func ParseSidecar(b []byte, format string, durationMS int64) (Track, error) {
 			return Track{}, e
 		}
 		text := strings.Join(block[i+1:], "\n")
+		if high && !vtt && (strings.ContainsAny(text, "<>") || strings.Contains(text, `{\`)) {
+			return Track{}, errors.New("styled SRT is unsupported; plain text required")
+		}
 		if vtt {
 			if strings.ContainsAny(text, "<>") {
 				return Track{}, errors.New("styled WebVTT is unsupported; plain text required")
@@ -271,13 +289,21 @@ func ParseSidecar(b []byte, format string, durationMS int64) (Track, error) {
 		}
 		t.Cues = append(t.Cues, Cue{start, end, text})
 	}
-	if e := t.Validate(durationMS); e != nil {
+	if e := t.validateWithin(durationMS, maxDuration); e != nil {
 		return Track{}, e
 	}
 	return t, nil
 }
 func (t Track) Sidecar(format string, durationMS int64) ([]byte, error) {
-	if e := t.Validate(durationMS); e != nil {
+	return t.makeSidecar(format, durationMS, MaxDurationMS)
+}
+
+// HighPlainSidecar shares the R0 portable text/size limits; duration is four hours.
+func (t Track) HighPlainSidecar(format string, durationMS int64) ([]byte, error) {
+	return t.makeSidecar(format, durationMS, 4*60*60*1000)
+}
+func (t Track) makeSidecar(format string, durationMS, maxDuration int64) ([]byte, error) {
+	if e := t.validateWithin(durationMS, maxDuration); e != nil {
 		return nil, e
 	}
 	vtt := format == "vtt"

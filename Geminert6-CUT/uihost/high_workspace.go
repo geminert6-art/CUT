@@ -27,10 +27,12 @@ type highMeta struct {
 	Title     string `json:"title"`
 }
 type highProject struct {
-	Meta    highMeta
-	Dir     string
-	J       *timeline2.Journal
-	Records map[string]*highRecord
+	Meta             highMeta
+	Dir              string
+	J                *timeline2.Journal
+	Records          map[string]*highRecord
+	Captions         *highCaptionJournal
+	captionAdmission highCaptionAdmission
 }
 type highWorkspace struct {
 	mu             sync.Mutex
@@ -47,14 +49,16 @@ type highWorkspace struct {
 	wg             sync.WaitGroup
 }
 type highState struct {
-	WorkspaceID  string              `json:"workspaceId"`
-	RevisionID   string              `json:"revisionId"`
-	ProjectTitle string              `json:"projectTitle"`
-	Head         *timeline2.Head     `json:"head,omitempty"`
-	Document     *timeline2.Document `json:"document,omitempty"`
-	SourceViews  []highSourceView    `json:"sourceViews"`
-	Plan         *timeline2.Plan     `json:"plan,omitempty"`
-	Capabilities map[string]bool     `json:"capabilities"`
+	CaptionRenderReason string              `json:"captionRenderReason,omitempty"`
+	WorkspaceID         string              `json:"workspaceId"`
+	RevisionID          string              `json:"revisionId"`
+	ProjectTitle        string              `json:"projectTitle"`
+	Head                *timeline2.Head     `json:"head,omitempty"`
+	Document            *timeline2.Document `json:"document,omitempty"`
+	SourceViews         []highSourceView    `json:"sourceViews"`
+	Plan                *timeline2.Plan     `json:"plan,omitempty"`
+	Caption             *highCaptionSummary `json:"caption,omitempty"`
+	Capabilities        map[string]bool     `json:"capabilities"`
 }
 
 func newHighWorkspace(path string, t mediaTools) (*highWorkspace, error) {
@@ -126,7 +130,7 @@ func (h *highWorkspace) close() {
 	h.retire(h.exported)
 	h.exported = nil
 	if h.active != nil {
-		_ = h.active.J.Close()
+		h.active.close()
 		h.active = nil
 	}
 }
@@ -211,17 +215,22 @@ func (h *highWorkspace) load(ctx context.Context, id string) (*highProject, erro
 		j.Close()
 		return nil, ctx.Err()
 	}
-	return &highProject{Meta: m, Dir: dir, J: j, Records: records}, nil
+	p := &highProject{Meta: m, Dir: dir, J: j, Records: records}
+	if e = p.openCaptions(ctx, head, d); e != nil {
+		p.close()
+		return nil, e
+	}
+	return p, nil
 }
 func (h *highWorkspace) activate(p *highProject) {
 	old := h.active
 	h.active = p
 	if old != nil {
-		_ = old.J.Close()
+		old.close()
 	}
 }
 func (h *highWorkspace) current() (highState, error) {
-	caps := map[string]bool{"newProject": true, "openProject": true, "edit": false, "undo": false, "redo": false, "import": false, "render": false, "preview": false, "styledCaptions": false}
+	caps := map[string]bool{"newProject": true, "openProject": true, "edit": false, "undo": false, "redo": false, "import": false, "render": false, "preview": false, "styledCaptions": false, "captionEditing": false, "captionSidecar": false, "captionBurnIn": false}
 	s := highState{Capabilities: caps}
 	if e := h.check(); e != nil {
 		return s, e
@@ -246,9 +255,17 @@ func (h *highWorkspace) current() (highState, error) {
 			caps["preview"] = true
 		}
 	}
+	cs, e := h.active.Captions.Summary(head.RevisionID, d.Duration)
+	if e != nil {
+		return s, e
+	}
+	caps["captionEditing"] = !h.highBusy()
+	caps["captionSidecar"] = true
+	caps["styledCaptions"] = true
+	captionWhy := ""
 	caps["edit"] = !h.highBusy()
 	caps["render"] = false
-	if !h.highBusy() && p.Frames > 0 && p.FrameRate.Denominator == 1 && (p.FrameRate.Numerator == 30 || p.FrameRate.Numerator == 240) && p.Frames <= p.FrameRate.Numerator*300 && h.tools.FFmpeg != "" && h.tools.FFprobe != "" {
+	if !h.highBusy() && p.Frames > 0 && p.FrameRate.Denominator == 1 && streammedia.QualifiedDirectRate(p.FrameRate.Numerator) && p.Frames <= p.FrameRate.Numerator*300 && h.tools.FFmpeg != "" && h.tools.FFprobe != "" {
 		if _, x := d.DirectCutPlan(); x == nil {
 			ready := true
 			for _, src := range d.Sources {
@@ -262,7 +279,11 @@ func (h *highWorkspace) current() (highState, error) {
 			} else {
 				ready = ready && len(d.Tracks) == 1
 			}
-			caps["render"] = ready
+			if ready {
+				captionWhy = h.active.captionRenderReason(cs, p)
+			}
+			caps["render"] = ready && captionWhy == ""
+			caps["captionBurnIn"] = caps["render"] && cs.Cues > 0
 		}
 	}
 	caps["import"] = !h.highBusy() && h.tools.FFmpeg != "" && h.tools.FFprobe != ""
@@ -270,7 +291,21 @@ func (h *highWorkspace) current() (highState, error) {
 	caps["openProject"] = !h.highBusy()
 	caps["undo"] = head.CanUndo && !h.highBusy()
 	caps["redo"] = head.CanRedo && !h.highBusy()
-	return highState{WorkspaceID: head.WorkspaceID, RevisionID: head.RevisionID, ProjectTitle: h.active.Meta.Title, Head: &head, Document: &d, Plan: &p, SourceViews: h.active.views(d), Capabilities: caps}, nil
+	// Media history can shrink the project. Never advertise a step that
+	// would truncate a saved cue, even if the video journal alone allows it.
+	if cs.Cues > 0 {
+		for _, op := range []string{"undo", "redo"} {
+			if !caps[op] {
+				continue
+			}
+			target, x := h.active.J.HistoryDuration(context.Background(), head.RevisionID, op == "redo")
+			if x == nil {
+				_, x = h.active.Captions.Summary(head.RevisionID, target)
+			}
+			caps[op] = x == nil
+		}
+	}
+	return highState{WorkspaceID: head.WorkspaceID, RevisionID: head.RevisionID, ProjectTitle: h.active.Meta.Title, Head: &head, Caption: &cs, CaptionRenderReason: captionWhy, Document: &d, Plan: &p, SourceViews: h.active.views(d), Capabilities: caps}, nil
 }
 func (h *highWorkspace) pinned(o map[string]json.RawMessage) bool {
 	ws, e := str(o["workspaceId"])
@@ -288,6 +323,9 @@ func (h *highWorkspace) pinned(o map[string]json.RawMessage) bool {
 	return e == nil && ws == head.WorkspaceID && rev == head.RevisionID
 }
 func highReadObject(w http.ResponseWriter, r *http.Request) (map[string]json.RawMessage, error) {
+	return highReadObjectBounded(w, r, timeline2.MaxCommand+4096)
+}
+func highReadObjectBounded(w http.ResponseWriter, r *http.Request, limit int64) (map[string]json.RawMessage, error) {
 	if len(r.Header.Values("Content-Type")) != 1 {
 		return nil, errors.New("one JSON content type required")
 	}
@@ -295,7 +333,7 @@ func highReadObject(w http.ResponseWriter, r *http.Request) (map[string]json.Raw
 	if e != nil || k != "application/json" || (len(p) > 0 && (len(p) != 1 || !strings.EqualFold(p["charset"], "utf-8"))) {
 		return nil, errors.New("JSON required")
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, timeline2.MaxCommand+4096)
+	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	defer r.Body.Close()
 	b, e := io.ReadAll(r.Body)
 	if e != nil {
@@ -339,6 +377,9 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 			}
 			jsonBody(w, 200, map[string]any{"import": v, "render": render, "export": receipt})
 			return
+		case "/api/high/captions":
+			h.getCaptions(w)
+			return
 		case "/api/high/state":
 			h.respond(w)
 			return
@@ -365,6 +406,19 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasPrefix(path, "/api/high/import/chunk/") {
 		h.chunkImport(w, r, strings.TrimPrefix(path, "/api/high/import/chunk/"))
+		return
+	}
+	if strings.HasPrefix(path, "/api/high/captions/") {
+		limit := int64(timeline2.MaxCommand + 4096)
+		if path == "/api/high/captions/import" {
+			limit = highCaptionRequest
+		}
+		o, e := highReadObjectBounded(w, r, limit)
+		if e != nil {
+			fail(w, 400, "Invalid bounded caption command")
+			return
+		}
+		h.captionOperation(w, r, o)
 		return
 	}
 	o, e := highReadObject(w, r)
@@ -481,7 +535,17 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 			fail(w, 409, "Created project retained; reopen to review")
 			return
 		}
-		h.activate(&highProject{Meta: m, Dir: dir, J: j, Records: map[string]*highRecord{}})
+		p := &highProject{Meta: m, Dir: dir, J: j, Records: map[string]*highRecord{}}
+		head, err := j.Head()
+		if err == nil {
+			err = p.openCaptions(r.Context(), head, d)
+		}
+		if err != nil {
+			p.close()
+			fail(w, 409, "Saved project or caption companion creation unconfirmed; reopen to review")
+			return
+		}
+		h.activate(p)
 		h.respond(w)
 	case "/api/high/open":
 		if !fields(o, "workspaceId", "revisionId", "targetWorkspaceId") {
@@ -511,6 +575,12 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		rev, _ := str(o["revisionId"])
+		if c.Op == "set-duration" {
+			if _, err := h.active.Captions.Summary(rev, *c.Duration); err != nil {
+				fail(w, 409, "Captions extend beyond the requested duration or their history changed; no edit applied")
+				return
+			}
+		}
 		if _, e = h.active.J.Apply(r.Context(), rev, c); e != nil {
 			fail(w, 409, "Edit refused; saved workspace unchanged or needs reopening")
 			return
@@ -522,6 +592,14 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		rev, _ := str(o["revisionId"])
+		target, err := h.active.J.HistoryDuration(r.Context(), rev, path == "/api/high/redo")
+		if err == nil {
+			_, err = h.active.Captions.Summary(rev, target)
+		}
+		if err != nil {
+			fail(w, 409, "This timeline history step is unavailable or would truncate saved captions")
+			return
+		}
 		if path == "/api/high/undo" {
 			_, e = h.active.J.Undo(r.Context(), rev)
 		} else {

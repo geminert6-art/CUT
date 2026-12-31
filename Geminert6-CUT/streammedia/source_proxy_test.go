@@ -86,3 +86,46 @@ func TestActualRecoveredSourceProxy(t *testing.T) {
 		}
 	}
 }
+func TestExpandedSourceProxyClocks(t *testing.T) {
+	if testing.Short() {
+		t.Skip("actual renderer")
+	}
+	ff, fp := os.Getenv("CUT_TEST_FFMPEG"), os.Getenv("CUT_TEST_FFPROBE")
+	if ff == "" || fp == "" {
+		t.Skip("explicit tools")
+	}
+	for _, fps := range []int64{24, 25, 48, 50, 60, 100, 120, 144} {
+		t.Run(fmt.Sprint(fps), func(t *testing.T) {
+			ctx := context.Background()
+			tools := DirectTools{ff, fp}
+			d := t.TempDir()
+			if e := os.Chmod(d, 0700); e != nil {
+				t.Fatal(e)
+			}
+			path := filepath.Join(d, "src.mov")
+			c := exec.Command(ff, "-v", "error", "-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=1280x720:rate=%d", fps), "-frames:v", "13", "-vf", "setsar=1", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-bf", "0", "-pix_fmt", "yuv420p", "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv", "-color_range", "tv", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-video_track_timescale", fmt.Sprint(fps*1000), path)
+			if b, e := c.CombinedOutput(); e != nil {
+				t.Fatal(e, string(b))
+			}
+			sha, info, e := digestOrdinary(ctx, path, 64<<20)
+			if e != nil {
+				t.Fatal(e)
+			}
+			v, e := DiscoverDirectVideo(ctx, fp, path, 64)
+			if e != nil {
+				t.Fatal(e)
+			}
+			s := timeline2.Source{AssetID: recID(1), Video: &v}
+			rate, step := proxyClock(fps)
+			a := DirectAsset{Path: path, SHA256: sha, Bytes: info.Size()}
+			p, e := BuildSourceProxy(ctx, tools, a, s, filepath.Join(d, "proxy.mp4"), SourceProxyOptions{MaxAssetBytes: 64 << 20, MaxProxyBytes: 64 << 20, MaxDecodedFrames: 1024, TargetLongSide: 960})
+			if e != nil {
+				t.Fatal(e)
+			}
+			if p.FrameRate.Numerator != rate || p.OrdinalStep != step || p.Frames != (13+step-1)/step {
+				t.Fatal(p)
+			}
+			t.Logf("%d→%d FPS, %d exact source ordinal stride, %d frames", fps, rate, step, p.Frames)
+		})
+	}
+}

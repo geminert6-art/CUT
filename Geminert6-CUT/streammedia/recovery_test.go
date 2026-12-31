@@ -25,7 +25,7 @@ func TestRecoveredActualDirectVideo(t *testing.T) {
 	for _, x := range []struct {
 		w, h int
 		fps  int64
-	}{{1280, 720, 240}, {3840, 2160, 30}, {2160, 3840, 30}} {
+	}{{1280, 720, 240}, {3840, 2160, 30}, {2160, 3840, 30}, {1280, 720, 24}, {1280, 720, 25}, {1280, 720, 48}, {1280, 720, 50}, {1280, 720, 60}, {1280, 720, 100}, {1280, 720, 120}, {1280, 720, 144}, {3840, 2160, 240}, {2160, 3840, 240}} {
 		t.Run(fmt.Sprintf("%dx%d-%d", x.w, x.h, x.fps), func(t *testing.T) {
 			d := t.TempDir()
 			jobs := filepath.Join(d, "jobs")

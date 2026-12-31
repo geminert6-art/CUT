@@ -17,7 +17,10 @@ import (
 const highRenderBytes int64 = 512 << 20
 
 type highRender struct {
+	Styled                                           *streammedia.DirectCaptionSpec
+	CaptionActiveFrames                              int64
 	ID, RequestID, Workspace, Revision, State, Error string
+	CaptionPin                                       highCaptionPin
 	Project                                          *highProject
 	Doc                                              timeline2.Document
 	Records                                          map[string]streammedia.DirectAsset
@@ -28,17 +31,20 @@ type highRender struct {
 	Receipt                                          *highExportView
 }
 type highExportView struct {
-	WorkspaceID      string         `json:"workspaceId"`
-	RevisionID       string         `json:"revisionId"`
-	DownloadURL      string         `json:"downloadUrl"`
-	SHA256           string         `json:"sha256"`
-	Bytes            int64          `json:"bytes"`
-	Frames           int64          `json:"frames"`
-	Width            int            `json:"width"`
-	Height           int            `json:"height"`
-	Rate             timeline2.Time `json:"frameRate"`
-	PresentedSamples int64          `json:"presentedSamples"`
-	Audio            bool           `json:"audio"`
+	Styled             *highStyledProof `json:"styled,omitempty"`
+	CaptionRevisionID  string           `json:"captionRevisionId"`
+	CaptionTrackSHA256 string           `json:"captionTrackSha256"`
+	WorkspaceID        string           `json:"workspaceId"`
+	RevisionID         string           `json:"revisionId"`
+	DownloadURL        string           `json:"downloadUrl"`
+	SHA256             string           `json:"sha256"`
+	Bytes              int64            `json:"bytes"`
+	Frames             int64            `json:"frames"`
+	Width              int              `json:"width"`
+	Height             int              `json:"height"`
+	Rate               timeline2.Time   `json:"frameRate"`
+	PresentedSamples   int64            `json:"presentedSamples"`
+	Audio              bool             `json:"audio"`
 }
 type highRenderView struct {
 	ID          string          `json:"id"`
@@ -86,7 +92,7 @@ func hasAudioClips(d timeline2.Document) bool {
 	return false
 }
 func (h *highWorkspace) startRender(w http.ResponseWriter, r *http.Request, o map[string]json.RawMessage) {
-	if !fields(o, "workspaceId", "revisionId", "requestId") {
+	if !fields(o, "workspaceId", "revisionId", "requestId") && !fields(o, "workspaceId", "revisionId", "requestId", "captionRevisionId") {
 		fail(w, 400, "Exact render scope required")
 		return
 	}
@@ -97,8 +103,28 @@ func (h *highWorkspace) startRender(w http.ResponseWriter, r *http.Request, o ma
 		fail(w, 400, "Invalid render scope")
 		return
 	}
+	if h.active == nil || !h.pinned(o) {
+		fail(w, 409, "Current saved workspace required")
+		return
+	}
+	cp, err := h.captureCaptions()
+	if err != nil {
+		fail(w, 409, "Styled caption scope unavailable; reopen before rendering")
+		return
+	}
+	requestedCaption, provided := o["captionRevisionId"]
+	if provided {
+		v, e := str(requestedCaption)
+		if e != nil || v != cp.CaptionRevisionID {
+			fail(w, 409, "Caption scope changed; refresh")
+			return
+		}
+	} else if cp.Sequence > 1 {
+		fail(w, 409, "Pin the exact saved caption revision before rendering")
+		return
+	}
 	if old := h.renderRequests[req]; old != nil {
-		if old.Workspace != ws || old.Revision != rev {
+		if old.Workspace != ws || old.Revision != rev || (old.CaptionPin.CaptionRevisionID != "" && old.CaptionPin.CaptionRevisionID != cp.CaptionRevisionID) {
 			fail(w, 409, "Render request already bound")
 			return
 		}
@@ -115,8 +141,13 @@ func (h *highWorkspace) startRender(w http.ResponseWriter, r *http.Request, o ma
 		return
 	}
 	p, e := d.DirectCutPlan()
-	if e != nil || p.Frames > p.FrameRate.Numerator*300 || p.FrameRate.Denominator != 1 || (p.FrameRate.Numerator != 30 && p.FrameRate.Numerator != 240) {
+	if e != nil || p.Frames > p.FrameRate.Numerator*300 || p.FrameRate.Denominator != 1 || !streammedia.QualifiedDirectRate(p.FrameRate.Numerator) {
 		fail(w, 400, "Current development renderer requires contiguous exact-rate cuts up to five minutes")
+		return
+	}
+	styled, nActive, styleErr := highStyledSpec(cp, p)
+	if styleErr != nil {
+		fail(w, 409, styleErr.Error())
 		return
 	}
 	rec := map[string]streammedia.DirectAsset{}
@@ -129,7 +160,9 @@ func (h *highWorkspace) startRender(w http.ResponseWriter, r *http.Request, o ma
 		rec[s.AssetID] = streammedia.DirectAsset{Path: filepath.Join(a.Dir, "original.mp4"), SHA256: a.Receipt.SHA256, Bytes: a.Receipt.Bytes}
 	}
 	if hasAudioClips(d) {
-		if _, e = streammedia.AdmitDirectAV(d, h.renderOpts(h.active, d)); e != nil {
+		avopts := h.renderOpts(h.active, d)
+		avopts.StyledCaptions = styled
+		if _, e = streammedia.AdmitDirectAV(d, avopts); e != nil {
 			fail(w, 400, "Current A/V profile requires separate stereo PCM and one contiguous exact video layer")
 			return
 		}
@@ -152,7 +185,7 @@ func (h *highWorkspace) startRender(w http.ResponseWriter, r *http.Request, o ma
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	j := &highRender{ID: id, RequestID: req, Workspace: ws, Revision: rev, State: "rendering", Project: h.active, Doc: d, Records: rec, Ctx: ctx, Cancel: cancel}
+	j := &highRender{ID: id, RequestID: req, Workspace: ws, Revision: rev, State: "rendering", Project: h.active, CaptionPin: cp, Styled: styled, CaptionActiveFrames: nActive, Doc: d, Records: rec, Ctx: ctx, Cancel: cancel}
 	h.renderJob = j
 	h.renderRequests[req] = j
 	h.wg.Add(1)
@@ -203,10 +236,12 @@ func (h *highWorkspace) retire(v *highExport) {
 }
 func (h *highWorkspace) runRender(j *highRender) {
 	defer h.wg.Done()
+	defer func() { h.mu.Lock(); j.Styled = nil; j.CaptionPin.TrackJSON = nil; h.mu.Unlock() }()
 	ctx, cancel := context.WithTimeout(j.Ctx, 20*time.Minute)
 	defer cancel()
 	defer j.Cancel()
 	o := h.renderOpts(j.Project, j.Doc)
+	o.StyledCaptions = j.Styled
 	o.Progress = func(p string, n, total int64) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -229,6 +264,10 @@ func (h *highWorkspace) runRender(j *highRender) {
 	} else {
 		out, e = streammedia.RenderDirectVideo(ctx, t, j.Doc, j.Records, o.DirectOptions)
 	}
+	var styledProof *highStyledProof
+	if e == nil {
+		styledProof, e = highVerifyStyled(out, j)
+	}
 	var hash string
 	var info os.FileInfo
 	if e == nil && out != nil {
@@ -245,6 +284,9 @@ func (h *highWorkspace) runRender(j *highRender) {
 		}
 		j.State = "failed"
 		j.Error = "Render verification failed; previous saved project retained"
+		if j.CaptionPin.Cues > 0 {
+			j.Error = "Captioned movie was not verified or published. Check text fit, size and effects; the saved captions and last verified export are retained."
+		}
 		if ctx.Err() != nil || h.closing {
 			j.State = "cancelled"
 			j.Error = ""
@@ -252,7 +294,8 @@ func (h *highWorkspace) runRender(j *highRender) {
 		return
 	}
 	head, e := j.Project.J.Head()
-	if e != nil || head.RevisionID != j.Revision {
+	cp, capErr := j.Project.Captions.Summary(j.Revision, j.Doc.Duration)
+	if e != nil || capErr != nil || head.RevisionID != j.Revision || cp.CaptionRevisionID != j.CaptionPin.CaptionRevisionID || cp.TrackSHA256 != j.CaptionPin.TrackSHA256 {
 		out.Cleanup()
 		j.State = "failed"
 		j.Error = "Saved revision changed"
@@ -265,7 +308,7 @@ func (h *highWorkspace) runRender(j *highRender) {
 		j.Error = "Download receipt unavailable"
 		return
 	}
-	v := highExportView{WorkspaceID: j.Workspace, RevisionID: j.Revision, DownloadURL: "/high/exports/" + id, SHA256: hash, Bytes: out.Bytes, Frames: out.Frames, Width: out.Width, Height: out.Height, Rate: out.Rate, PresentedSamples: samples, Audio: audio}
+	v := highExportView{Styled: styledProof, CaptionRevisionID: j.CaptionPin.CaptionRevisionID, CaptionTrackSHA256: j.CaptionPin.TrackSHA256, WorkspaceID: j.Workspace, RevisionID: j.Revision, DownloadURL: "/high/exports/" + id, SHA256: hash, Bytes: out.Bytes, Frames: out.Frames, Width: out.Width, Height: out.Height, Rate: out.Rate, PresentedSamples: samples, Audio: audio}
 	old := h.exported
 	h.exported = &highExport{token: id, result: out, info: info, view: v}
 	h.retire(old)

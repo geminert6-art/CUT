@@ -30,12 +30,14 @@ type DirectOptions struct {
 	Reserve                                                 func(context.Context, string, int64) (func(), error)
 	Progress                                                func(string, int64, int64)
 	OnOrphan                                                func(*DirectResult)
+	StyledCaptions                                          *DirectCaptionSpec
 }
 type DirectResult struct {
 	Path, SHA256  string
 	Bytes, Frames int64
 	Width, Height int
 	Rate          timeline2.Time
+	Styled        *DirectCaptionEvidence
 	dir           string
 	dirInfo       os.FileInfo
 	release       func()
@@ -289,9 +291,7 @@ func RenderDirectVideo(ctx context.Context, t DirectTools, d timeline2.Document,
 		return nil, directFail("only one enabled same-profile video-only track supported")
 	}
 	fps := p.FrameRate.Numerator
-	switch fps {
-	case 30, 240:
-	default:
+	if !QualifiedDirectRate(fps) {
 		return nil, directFail("unqualified output rate")
 	}
 	exact, e := timeline.Frames(p.Frames, p.FrameRate)
@@ -329,7 +329,18 @@ func RenderDirectVideo(ctx context.Context, t DirectTools, d timeline2.Document,
 	}
 	used := map[string]os.FileInfo{}
 	selected := map[string]DirectAsset{}
-	release, e := o.Reserve(ctx, o.JobRoot, o.MaxSpoolBytes+o.MaxOutputBytes)
+	styled, e := admitStyled(d, p, o.StyledCaptions)
+	if e != nil {
+		return nil, e
+	}
+	reserve := o.MaxSpoolBytes + o.MaxOutputBytes
+	if styled != nil {
+		if reserve > math.MaxInt64-StyledCaptionScratch {
+			return nil, directFail("styled storage reservation overflow")
+		}
+		reserve += StyledCaptionScratch
+	}
+	release, e := o.Reserve(ctx, o.JobRoot, reserve)
 	if e != nil || release == nil {
 		return nil, directFail("working disk reservation unavailable")
 	}
@@ -390,13 +401,24 @@ func RenderDirectVideo(ctx context.Context, t DirectTools, d timeline2.Document,
 	defer f.Close()
 	bw := &cappedWriter{w: f, left: o.MaxSpoolBytes}
 	var profile annexProfile
+	var painter *captionPainter
+	var rgbaFrame []byte
+	if styled != nil {
+		painter = newPainter(ctx, t, p, styled)
+		rgbaFrame = make([]byte, styled.bytes)
+	}
 	for i, s := range p.Visuals {
 		if e = ctx.Err(); e != nil {
 			return nil, e
 		}
 		before := bw.n
 		guard := &annexGuard{w: bw, p: &profile, expected: s.SourceEndFrame - s.SourceFirstFrame}
-		if e = encodeInterval(ctx, t, guard, selected[s.AssetID].Path, s, fps); e != nil {
+		if styled != nil {
+			e = encodeStyledInterval(ctx, t, guard, selected[s.AssetID].Path, s, p, painter, rgbaFrame)
+		} else {
+			e = encodeInterval(ctx, t, guard, selected[s.AssetID].Path, s, fps)
+		}
+		if e != nil {
 			return nil, e
 		}
 		if e = guard.finish(); e != nil {
@@ -446,7 +468,17 @@ func RenderDirectVideo(ctx context.Context, t DirectTools, d timeline2.Document,
 		if e = t.verify(ctx, r.Path, want, raw); e != nil {
 			return nil, fmt.Errorf("output exact decoder evidence differs: %w", e)
 		}
-		if e = fidelityDirect(ctx, t, p, selected, r.Path, raw, o.Progress); e != nil {
+		if styled != nil {
+			proof, x := fidelityStyled(ctx, t, p, selected, r.Path, styled, raw, o.Progress)
+			if x != nil {
+				return nil, x
+			}
+			if r.Styled == nil {
+				r.Styled = &proof
+			} else if *r.Styled != proof {
+				return nil, directFail("raw/presented styled proof differs")
+			}
+		} else if e = fidelityDirect(ctx, t, p, selected, r.Path, raw, o.Progress); e != nil {
 			return nil, e
 		}
 	}
