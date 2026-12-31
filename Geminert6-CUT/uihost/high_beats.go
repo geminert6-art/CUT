@@ -6,6 +6,7 @@ import (
 	"github.com/geminert6-art/cut/beatmarkers"
 	"github.com/geminert6-art/cut/streammedia"
 	"github.com/geminert6-art/cut/timeline2"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -118,7 +119,7 @@ func (h *highWorkspace) beatMarkers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	free, e := highFree(jobs)
-	if e != nil || audio.DurationSamples*4 > free-highReserveFloor {
+	if e != nil || free < highReserveFloor {
 		h.mu.Unlock()
 		fail(w, 409, "Working storage unavailable for verified analysis")
 		return
@@ -150,12 +151,23 @@ func (h *highWorkspace) beatMarkers(w http.ResponseWriter, r *http.Request) {
 		h.mu.Unlock()
 		h.wg.Done()
 	}()
-	spool, e := streammedia.SpoolSelectedPCM(ctx, tools, input, audio, filepath.Join(tmp, "verified.pcm"), highMaxAsset, audio.DurationSamples*4)
-	if e != nil || spool.Evidence != pcm {
-		fail(w, 409, "Exact source PCM proof failed")
-		return
+	var reader io.ReadCloser
+	window := timeline2.AudioInterval{SourceStartSample: 0, SourceEndSample: audio.DurationSamples}
+	canonical, e := streammedia.VerifyCanonicalPCM(ctx, tools, input, audio, highMaxAsset, &pcm)
+	if e == nil {
+		reader, e = canonical.Slice(ctx, window)
+	} else if errors.Is(e, streammedia.ErrNotCanonicalPCM) {
+		if audio.DurationSamples*4 > free-highReserveFloor {
+			fail(w, 409, "Working storage unavailable for noncanonical PCM analysis")
+			return
+		}
+		spool, x := streammedia.SpoolSelectedPCM(ctx, tools, input, audio, filepath.Join(tmp, "verified.pcm"), highMaxAsset, audio.DurationSamples*4)
+		if x != nil || spool.Evidence != pcm {
+			fail(w, 409, "Exact source PCM proof failed")
+			return
+		}
+		reader, e = spool.Slice(ctx, window)
 	}
-	reader, e := spool.Slice(ctx, timeline2.AudioInterval{SourceStartSample: 0, SourceEndSample: audio.DurationSamples})
 	if e != nil {
 		fail(w, 409, "Verified sample reader unavailable")
 		return

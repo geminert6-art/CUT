@@ -74,8 +74,8 @@ func (d Document) Plan() (Plan, error) {
 	if d.SchemaMajor != 2 || d.Profile != Profile || !outputGeometry(f.Width, f.Height) || !outputRate(f.FrameRate) || f.SampleRate != SampleRate || f.Color != "bt709" || f.BitDepth != 8 || !bounded(d.Duration) {
 		return Plan{}, bad("unsupported output profile or project duration")
 	}
-	if d.Sources == nil || d.Tracks == nil || d.Transitions == nil || len(d.Sources) > MaxSources || len(d.Tracks) > MaxTracks || len(d.Transitions) != 0 {
-		return Plan{}, bad("source/track limit or unsupported transitions")
+	if d.Sources == nil || d.Tracks == nil || d.Transitions == nil || len(d.Sources) > MaxSources || len(d.Tracks) > MaxTracks || len(d.Transitions) > MaxTransitions {
+		return Plan{}, bad("source, track or transition limit")
 	}
 	n, e := frame(d.Duration, f.FrameRate)
 	if e != nil || n > MaxFrames || (d.Duration.Numerator > 0 && n == 0) {
@@ -112,6 +112,11 @@ func (d Document) Plan() (Plan, error) {
 		}
 		sources[s.AssetID] = s
 	}
+	declared, err := indexTransitions(d.Transitions)
+	if err != nil {
+		return Plan{}, err
+	}
+	observed := map[transitionPair]bool{}
 	usedTrack := map[string]bool{}
 	usedClip := map[string]bool{}
 	videoTracks, audioTracks, count, motionKeys, rampKeys := 0, 0, 0, 0, 0
@@ -131,8 +136,8 @@ func (d Document) Plan() (Plan, error) {
 		if videoTracks > 16 || audioTracks > 16 {
 			return Plan{}, bad("track count")
 		}
-		prior := zero
-		for _, c := range t.Clips {
+		prior, beforePrior := zero, zero
+		for ci, c := range t.Clips {
 			count++
 			if count > MaxClips || !uuid.MatchString(c.ID) || usedClip[c.ID] || (c.LinkGroup != "" && !uuid.MatchString(c.LinkGroup)) {
 				return Plan{}, bad("clip count or identity")
@@ -143,10 +148,25 @@ func (d Document) Plan() (Plan, error) {
 				return Plan{}, bad("unknown selected asset")
 			}
 			end, e := c.destEnd()
-			if e != nil || !bounded(end) || end.Cmp(d.Duration) > 0 || c.At.Cmp(prior) < 0 {
-				return Plan{}, bad("clip outside project or unsorted/overlapping track")
+			if e != nil || !bounded(end) || end.Cmp(d.Duration) > 0 {
+				return Plan{}, bad("clip outside project or invalid clock")
 			}
-			prior = end
+			if c.At.Cmp(prior) < 0 {
+				if ci == 0 || t.Kind != "video" || c.At.Cmp(beforePrior) < 0 {
+					return Plan{}, bad("unspecified, unsorted or triple overlap")
+				}
+				prev := t.Clips[ci-1]
+				pair := transitionPair{t.ID, prev.ID, c.ID}
+				tr, ok := declared[pair]
+				if !ok {
+					return Plan{}, bad("same-track overlap requires an explicit adjacent crossfade")
+				}
+				if err := validateClipCrossfade(tr, t, prev, c, prior, end, f.FrameRate); err != nil {
+					return Plan{}, err
+				}
+				observed[pair] = true
+			}
+			beforePrior, prior = prior, end
 			lo, e := frame(c.At, f.FrameRate)
 			if e != nil {
 				return Plan{}, e
@@ -245,6 +265,10 @@ func (d Document) Plan() (Plan, error) {
 			p.Placements = append(p.Placements, q)
 		}
 	}
+	if len(observed) != len(declared) {
+		return Plan{}, bad("crossfade declaration does not match an active adjacent overlap")
+	}
+	p.Transitions = append(p.Transitions, d.Transitions...)
 	return p, nil
 }
 
@@ -362,7 +386,7 @@ func (d Document) DirectVisualCutPlan() (Plan, error) {
 	if e != nil {
 		return p, e
 	}
-	if p.Frames < 1 || len(p.Visuals) == 0 {
+	if p.Frames < 1 || len(p.Visuals) == 0 || len(p.Transitions) != 0 {
 		return Plan{}, bad("empty direct timeline")
 	}
 	src := map[string]Source{}

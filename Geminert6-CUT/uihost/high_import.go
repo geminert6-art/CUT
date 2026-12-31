@@ -26,7 +26,8 @@ type highImport struct {
 	Project                                         *highProject
 	Stage                                           string
 	StageInfo                                       os.FileInfo
-	File                                            *os.File
+	File                                            highUploadWriter
+	native                                          nativeHighUpload
 	Ctx                                             context.Context
 	Cancel                                          context.CancelFunc
 }
@@ -55,6 +56,9 @@ func (h *highWorkspace) highBusy() bool {
 	return h.importJob.busy() || h.renderJob.busy() || h.previewCancel != nil
 }
 func highUsage(p *highProject) (int64, error) {
+	if p.native != nil {
+		return p.native.Usage()
+	}
 	entries, e := os.ReadDir(filepath.Join(p.Dir, "assets"))
 	if e != nil || len(entries) > 2*timeline2.MaxSources {
 		return 0, errors.New("asset directory bound")
@@ -90,6 +94,11 @@ func (j *highImport) cleanup() bool {
 	if j.File != nil {
 		_ = j.File.Close()
 		j.File = nil
+	}
+	if j.native != nil {
+		n := j.native
+		j.native = nil
+		return n.Abort() == nil
 	}
 	if j.Stage == "" {
 		return true
@@ -135,6 +144,10 @@ func (h *highWorkspace) startImport(w http.ResponseWriter, r *http.Request, o ma
 		return
 	}
 	name = label(name)
+	if h.native != nil && (kind == "audio-normalized" || h.tools.FFprobe == "" || h.tools.FFmpeg == "") {
+		fail(w, 409, "Native qualification currently accepts only exact video or PCM original imports")
+		return
+	}
 	if old := h.importRequests[req]; old != nil {
 		if old.Workspace != ws || old.Revision != rev || (old.Kind != "" && (old.Kind != kind || old.Label != name || old.Total != size)) {
 			fail(w, 409, "Request identity already bound")
@@ -163,23 +176,35 @@ func (h *highWorkspace) startImport(w http.ResponseWriter, r *http.Request, o ma
 		fail(w, 500, "Asset ID unavailable")
 		return
 	}
-	stage := filepath.Join(h.active.Dir, "assets", ".selected-"+id)
-	if e = os.Mkdir(stage, 0700); e != nil {
-		fail(w, 409, "Staging unavailable")
-		return
-	}
-	info, e := os.Lstat(stage)
-	if e != nil {
-		fail(w, 409, "Staging retained for review")
-		return
-	}
-	file, e := os.OpenFile(filepath.Join(stage, "original.mp4"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if e != nil {
-		fail(w, 409, "Staging retained for review")
-		return
+	var stage string
+	var info os.FileInfo
+	var file highUploadWriter
+	var native nativeHighUpload
+	if h.active.native != nil {
+		native, file, e = h.active.native.BeginImport(asset, size)
+		if e != nil {
+			fail(w, 409, "Protected native staging unavailable")
+			return
+		}
+	} else {
+		stage = filepath.Join(h.active.Dir, "assets", ".selected-"+id)
+		if e = os.Mkdir(stage, 0700); e != nil {
+			fail(w, 409, "Staging unavailable")
+			return
+		}
+		info, e = os.Lstat(stage)
+		if e != nil {
+			fail(w, 409, "Staging retained for review")
+			return
+		}
+		file, e = os.OpenFile(filepath.Join(stage, "original.mp4"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if e != nil {
+			fail(w, 409, "Staging retained for review")
+			return
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	j := &highImport{ID: id, RequestID: req, Workspace: ws, Revision: rev, Kind: kind, Label: name, Total: size, State: "uploading", Project: h.active, Stage: stage, StageInfo: info, File: file, Ctx: ctx, Cancel: cancel, AssetID: asset}
+	j := &highImport{ID: id, RequestID: req, Workspace: ws, Revision: rev, Kind: kind, Label: name, Total: size, State: "uploading", Project: h.active, Stage: stage, StageInfo: info, File: file, native: native, Ctx: ctx, Cancel: cancel, AssetID: asset}
 	h.importJob = j
 	h.importRequests[req] = j
 	jsonBody(w, 200, j.view())
@@ -245,8 +270,9 @@ func (h *highWorkspace) beginVerifyImport(w http.ResponseWriter, r *http.Request
 		fail(w, 409, "Source incomplete or workspace changed")
 		return
 	}
-	if e = j.File.Sync(); e == nil {
-		e = j.File.Close()
+	e = j.File.Sync()
+	if ce := j.File.Close(); e == nil {
+		e = ce
 	}
 	j.File = nil
 	if e != nil {
@@ -299,7 +325,15 @@ func (h *highWorkspace) verifyImport(j *highImport) {
 	ctx, cancel := context.WithTimeout(j.Ctx, 10*time.Minute)
 	defer cancel()
 	path := filepath.Join(j.Stage, "original.mp4")
-	hash, i, e := highHash(ctx, path, highMaxAsset)
+	var hash string
+	var i os.FileInfo
+	var e error
+	var locked *os.File
+	if j.native != nil {
+		hash, i, locked, path, e = j.native.SealOriginal(ctx)
+	} else {
+		hash, i, e = highHash(ctx, path, highMaxAsset)
+	}
 	src := timeline2.Source{AssetID: j.AssetID}
 	var pcm *streammedia.PCMEvidence
 	var norm *highNormalized
@@ -337,14 +371,19 @@ func (h *highWorkspace) verifyImport(j *highImport) {
 	} else {
 		e = errors.New("source digest/length failed")
 	}
-	if e == nil {
+	if e == nil && j.native == nil {
 		sha, x, er := highHash(ctx, path, highMaxAsset)
 		if er != nil || sha != hash || !highIdentity(x, i) {
 			e = errors.New("source changed during validation")
 		}
 	}
 	var proxyFiles []string
-	if e == nil {
+	if locked != nil {
+		if ce := locked.Close(); e == nil {
+			e = ce
+		}
+	}
+	if e == nil && j.native == nil {
 		proxyFiles, e = h.prepareProxy(j, src, pcm, hash, norm)
 	}
 	h.mu.Lock()
@@ -364,36 +403,53 @@ func (h *highWorkspace) verifyImport(j *highImport) {
 	}
 	receipt := highReceipt{Format: highReceiptFormat, Label: j.Label, Source: src, SHA256: hash, Bytes: j.Total, PCM: pcm, Normalized: norm}
 	b, x := json.Marshal(receipt)
-	if x != nil || writeNew(filepath.Join(j.Stage, "receipt.json"), b) != nil {
-		h.finishImport(j, "failed", "Receipt publication failed")
+	if x != nil {
+		h.finishImport(j, "failed", "Receipt serialization failed")
 		return
 	}
-	dest := filepath.Join(j.Project.Dir, "assets", j.AssetID)
-	if x = os.Mkdir(dest, 0700); x != nil {
-		h.finishImport(j, "failed", "Source destination already exists")
-		return
-	} // Fresh destination never replaces any record.
-	files := append([]string{"original.mp4", "receipt.json"}, proxyFiles...)
-	if norm != nil {
-		files = append(files, "normalized.wav")
-	}
-	for _, name := range files {
-		if x = os.Link(filepath.Join(j.Stage, name), filepath.Join(dest, name)); x != nil {
-			h.finishImport(j, "needs-review", "Incomplete source receipt retained for review")
+	var rec *highRecord
+	if j.native != nil {
+		if x = j.native.Commit(ctx, b); x != nil {
+			h.finishImport(j, "needs-review", "Native source publication uncertain; reopen to review")
 			return
 		}
-	}
-	if x = syncDir(dest); x == nil {
-		x = syncDir(filepath.Dir(dest))
-	}
-	if x != nil {
-		h.finishImport(j, "needs-review", "Private source durability uncertain")
-		return
-	}
-	rec, x := loadHighRecord(ctx, dest, src)
-	if x != nil {
-		h.finishImport(j, "needs-review", "Published source needs review")
-		return
+		rec, x = j.Project.native.LoadRecord(ctx, src)
+		if x != nil {
+			h.finishImport(j, "needs-review", "Native published source needs review")
+			return
+		}
+	} else {
+		if writeNew(filepath.Join(j.Stage, "receipt.json"), b) != nil {
+			h.finishImport(j, "failed", "Receipt publication failed")
+			return
+		}
+		dest := filepath.Join(j.Project.Dir, "assets", j.AssetID)
+		if x = os.Mkdir(dest, 0700); x != nil {
+			h.finishImport(j, "failed", "Source destination already exists")
+			return
+		} // Fresh destination never replaces any record.
+		files := append([]string{"original.mp4", "receipt.json"}, proxyFiles...)
+		if norm != nil {
+			files = append(files, "normalized.wav")
+		}
+		for _, name := range files {
+			if x = os.Link(filepath.Join(j.Stage, name), filepath.Join(dest, name)); x != nil {
+				h.finishImport(j, "needs-review", "Incomplete source receipt retained for review")
+				return
+			}
+		}
+		if x = syncDir(dest); x == nil {
+			x = syncDir(filepath.Dir(dest))
+		}
+		if x != nil {
+			h.finishImport(j, "needs-review", "Private source durability uncertain")
+			return
+		}
+		rec, x = loadHighRecord(ctx, dest, src)
+		if x != nil {
+			h.finishImport(j, "needs-review", "Published source needs review")
+			return
+		}
 	}
 	next, x := j.Project.J.Apply(ctx, j.Revision, timeline2.Command{Op: "add-source", Source: &src})
 	if x != nil {

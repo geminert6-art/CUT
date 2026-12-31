@@ -102,6 +102,7 @@ type WindowsAssetTransaction struct {
 	files            map[string]HighAssetFile
 	ids              map[string]syscall.ByHandleFileInformation
 	poisoned, done   bool
+	ingress          *WindowsAssetIngress
 }
 
 // BeginAsset rejects malformed IDs and creates an exclusive-delete lease on a
@@ -180,7 +181,7 @@ func (t *WindowsAssetTransaction) Put(ctx context.Context, p HighAssetFile, src 
 	if err := t.check(); err != nil {
 		return err
 	}
-	if t.poisoned || ctx == nil || src == nil {
+	if t.poisoned || ctx == nil || src == nil || (t.ingress != nil && t.files["original.mp4"].Bytes == 0) {
 		return bad("invalid or poisoned transaction")
 	}
 	if err := ctx.Err(); err != nil {
@@ -599,6 +600,9 @@ func removeHighStage(d, stage *WindowsHighStorage) error {
 func (t *WindowsAssetTransaction) Abort() error {
 	if t == nil || t.done || t.stage == nil {
 		return nil
+	}
+	if t.ingress != nil {
+		_ = t.ingress.Close()
 	}
 	t.done = true
 	err := removeHighStage(t.parent, t.stage)

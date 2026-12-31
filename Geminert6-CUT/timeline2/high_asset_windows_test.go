@@ -352,3 +352,88 @@ func TestWindowsHighAssetParentReplacement(t *testing.T) {
 		t.Fatal("unexpected recovery in replacement root", e)
 	}
 }
+
+func TestWindowsHighAssetChunkIngress(t *testing.T) {
+	ctx := context.Background()
+	as := winAssetParent(t)
+	id := recID(114)
+	tx, e := as.BeginAsset(id)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer tx.Abort()
+	data := []byte("original browser chunk")
+	w, e := tx.StartOriginalUpload(int64(len(data)))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = w.Write(data[:3]); e != nil {
+		t.Fatal(e)
+	}
+	if e = w.Sync(); e == nil {
+		t.Fatal("incomplete upload synced")
+	}
+	if _, e = w.Write(data); e == nil {
+		t.Fatal("oversized chunk accepted")
+	}
+	if _, e = w.Write(data[3:]); e != nil {
+		t.Fatal(e)
+	}
+	if e = w.Sync(); e != nil {
+		t.Fatal(e)
+	}
+	if e = w.Close(); e != nil {
+		t.Fatal(e)
+	}
+	proof, locked, _, e := tx.SealUploadedOriginal(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if proof != highProofFor("original.mp4", data) {
+		locked.Close()
+		t.Fatal("received vs independent stream digest mismatch", proof)
+	}
+	release, e := tx.HoldOriginalProbeAncestors()
+	if e != nil {
+		locked.Close()
+		t.Fatal(e)
+	}
+	defer release()
+	path, e := tx.QualifiedOriginalPath()
+	if e != nil {
+		locked.Close()
+		t.Fatal(e)
+	}
+	if actual, e := os.ReadFile(path); e != nil || !bytes.Equal(actual, data) {
+		locked.Close()
+		t.Fatal("locked actual source read", e)
+	}
+	if f, e := os.OpenFile(path, os.O_WRONLY, 0600); e == nil {
+		f.Close()
+		locked.Close()
+		t.Fatal("external write while locked")
+	}
+	if e = os.Rename(path, path+"-moved"); e == nil {
+		locked.Close()
+		t.Fatal("locked path rename")
+	}
+	if e = locked.Close(); e != nil {
+		t.Fatal(e)
+	}
+	ps := putWinAsset(t, tx, map[string][]byte{"receipt.json": []byte("{}")})
+	ps = append(ps, proof)
+	d, e := tx.Commit(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	d.Close()
+	d, e = as.OpenVerifiedAsset(ctx, id, ps)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer d.Close()
+	checkWinAsset(t, d, map[string][]byte{"original.mp4": data})
+	if n, e := as.MeasureAssets(1024); e != nil || n != int64(len(data)+2) {
+		t.Fatal("asset accounting differs", n, e)
+	}
+}

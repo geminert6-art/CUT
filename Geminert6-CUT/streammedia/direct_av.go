@@ -2,6 +2,7 @@ package streammedia
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"github.com/geminert6-art/cut/timeline"
 	"github.com/geminert6-art/cut/timeline2"
@@ -12,12 +13,22 @@ import (
 	"runtime"
 )
 
+// MaxDirectAVSamples is the legacy default presentation cap. Longer renders
+// require an explicit MaxPresentationSamples opt-in and all existing budgets.
 const MaxDirectAVSamples int64 = 300 * 48000
 const MinAVMuxReserve int64 = 128 << 20
 
 type DirectAVOptions struct {
 	DirectOptions
 	MaxPCMSpoolBytes, MaxPCMDecodeSamples, MuxReserveBytes int64
+	// Zero retains the previously qualified 300-second profile. Explicit
+	// nonzero limits may be at most the exact four-hour editorial sample
+	// ceiling; this is admission arithmetic, not native or long-render proof.
+	MaxPresentationSamples int64
+	// CanonicalPCMOnly explicitly admits zero copied source PCM bytes, and
+	// requires every selected source to pass the fixed-header WAV proof.
+	// The default reserves raw fallback space even if a canonical source is used.
+	CanonicalPCMOnly bool
 }
 type DirectAVResult struct {
 	*DirectResult
@@ -35,6 +46,13 @@ type DirectAVAdmission struct {
 
 func AdmitDirectAV(d timeline2.Document, o DirectAVOptions) (DirectAVAdmission, error) {
 	var z DirectAVAdmission
+	presentationLimit := o.MaxPresentationSamples
+	if presentationLimit == 0 {
+		presentationLimit = MaxDirectAVSamples
+	}
+	if presentationLimit < 1 || presentationLimit > timeline2.MaxSamples {
+		return z, audioFail("explicit presentation sample ceiling outside editorial bounds")
+	}
 	if o.MaxAssetBytes < 1 || o.MaxSpoolBytes < 1 || o.MaxOutputBytes < 1 || o.MaxFrames < 1 || o.MaxFrames > timeline2.MaxFrames || o.MaxClips < 1 || o.MaxClips > 64 || o.MaxDecodedFrames < 1 || o.MaxDecodedFrames > 12*timeline2.MaxFrames || o.MaxPCMSpoolBytes < 1 || o.MaxPCMDecodeSamples < 1 || o.MaxPCMDecodeSamples > 12*timeline2.MaxSamples || o.MuxReserveBytes < MinAVMuxReserve || o.MuxReserveBytes > 1<<30 {
 		return z, audioFail("explicit bounded A/V budget required")
 	}
@@ -42,8 +60,8 @@ func AdmitDirectAV(d timeline2.Document, o DirectAVOptions) (DirectAVAdmission, 
 	if e != nil {
 		return z, e
 	}
-	if p.Frames > o.MaxFrames || p.Samples < 1 || p.Samples > MaxDirectAVSamples || len(p.Placements) > o.MaxClips || p.FrameRate.Denominator != 1 || !QualifiedDirectAVRate(p.FrameRate.Numerator) || p.Samples != p.Frames*48000/p.FrameRate.Numerator {
-		return z, audioFail("A/V project outside qualified exact short profile")
+	if p.Frames > o.MaxFrames || p.Samples < 1 || p.Samples > presentationLimit || len(p.Placements) > o.MaxClips || p.FrameRate.Denominator != 1 || !QualifiedDirectAVRate(p.FrameRate.Numerator) || p.Samples != p.Frames*48000/p.FrameRate.Numerator {
+		return z, audioFail("A/V project outside exact presentation/frame budget")
 	}
 	exact, e := timeline.Frames(p.Frames, p.FrameRate)
 	if e != nil || exact != d.Duration {
@@ -88,7 +106,9 @@ func AdmitDirectAV(d timeline2.Document, o DirectAVOptions) (DirectAVAdmission, 
 		s := src[a.AssetID]
 		if !as[a.AssetID] {
 			as[a.AssetID] = true
-			pcmBytes += s.Audio.DurationSamples * 4
+			if !o.CanonicalPCMOnly {
+				pcmBytes += s.Audio.DurationSamples * 4
+			}
 			pcmWork += 4 * s.Audio.DurationSamples
 		}
 	}
@@ -112,7 +132,7 @@ func AdmitDirectAV(d timeline2.Document, o DirectAVOptions) (DirectAVAdmission, 
 		return z, audioFail("A/V final proof decode budget")
 	}
 	if _, e = vd.DirectCutPlan(); e != nil || len(vd.Tracks) != 1 || len(vd.Tracks[0].Clips) != len(p.Visuals) {
-		ca, x := AdmitCompositeVideo(vd, vo)
+		ca, x := AdmitConfiguredComposite(vd, vo)
 		if x != nil {
 			return z, x
 		}
@@ -262,7 +282,7 @@ func RenderDirectAV(ctx context.Context, t DirectTools, d timeline2.Document, re
 	vo.Progress = progress
 	var video *DirectResult
 	if a.Composite {
-		video, e = RenderCompositeVideo(ctx, t, a.Video, selected, vo)
+		video, e = RenderConfiguredComposite(ctx, t, a.Video, selected, vo)
 	} else {
 		video, e = RenderDirectVideo(ctx, t, a.Video, selected, vo)
 	}
@@ -276,16 +296,26 @@ func RenderDirectAV(ctx context.Context, t DirectTools, d timeline2.Document, re
 	if e = stable(); e != nil {
 		return nil, e
 	}
-	spools := map[string]PCMSpool{}
+	type pcmReader interface {
+		Slice(context.Context, timeline2.AudioInterval) (io.ReadCloser, error)
+	}
+	spools := map[string]pcmReader{}
 	for i, s := range a.AudioSources {
 		if e = ctx.Err(); e != nil {
 			return nil, e
 		}
-		x, e := SpoolSelectedPCM(ctx, t, selected[s.AssetID], *s.Audio, filepath.Join(r.dir, fmt.Sprintf("pcm-%03d.raw", i)), o.MaxAssetBytes, s.Audio.DurationSamples*4)
-		if e != nil {
+		x, e := VerifyCanonicalPCM(ctx, t, selected[s.AssetID], *s.Audio, o.MaxAssetBytes, nil)
+		if e == nil {
+			spools[s.AssetID] = x
+		} else if !o.CanonicalPCMOnly && errors.Is(e, ErrNotCanonicalPCM) {
+			y, e := SpoolSelectedPCM(ctx, t, selected[s.AssetID], *s.Audio, filepath.Join(r.dir, fmt.Sprintf("pcm-%03d.raw", i)), o.MaxAssetBytes, s.Audio.DurationSamples*4)
+			if e != nil {
+				return nil, e
+			}
+			spools[s.AssetID] = y
+		} else {
 			return nil, e
 		}
-		spools[s.AssetID] = x
 		progress("verify-selected-audio", int64(i+1), int64(len(a.AudioSources)))
 	}
 	if e = ctx.Err(); e != nil {
@@ -375,7 +405,16 @@ func RenderDirectAV(ctx context.Context, t DirectTools, d timeline2.Document, re
 			return nil, audioFail("original changed during A/V render")
 		}
 	}
-	for _, s := range spools {
+	for _, reader := range spools {
+		s, ok := reader.(PCMSpool)
+		if !ok {
+			// The original canonical WAV was independently rehashed above.
+			// It is selected source material, never disposable staging.
+			if _, ok := reader.(CanonicalPCM); ok {
+				continue
+			}
+			return nil, audioFail("unexpected verified PCM reader")
+		}
 		sha, i, e := digestOrdinary(ctx, s.Path, s.Evidence.Bytes)
 		if e != nil || sha != s.Evidence.SHA256 || !sameFile(i, s.identity) {
 			return nil, audioFail("selected audio spool changed")
@@ -409,6 +448,7 @@ func RenderDirectAV(ctx context.Context, t DirectTools, d timeline2.Document, re
 		return nil, e
 	}
 	r.Styled = video.Styled
+	r.Stream = video.Stream
 	if o.StyledCaptions != nil && r.Styled == nil {
 		return nil, audioFail("missing styled proof")
 	}

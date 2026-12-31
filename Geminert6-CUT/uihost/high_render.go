@@ -32,23 +32,24 @@ type highRender struct {
 	Receipt                                          *highExportView
 }
 type highExportView struct {
-	Styled             *highStyledProof         `json:"styled,omitempty"`
-	CaptionRevisionID  string                   `json:"captionRevisionId"`
-	CaptionTrackSHA256 string                   `json:"captionTrackSha256"`
-	WorkspaceID        string                   `json:"workspaceId"`
-	RevisionID         string                   `json:"revisionId"`
-	DownloadURL        string                   `json:"downloadUrl"`
-	SHA256             string                   `json:"sha256"`
-	Bytes              int64                    `json:"bytes"`
-	Frames             int64                    `json:"frames"`
-	Width              int                      `json:"width"`
-	Height             int                      `json:"height"`
-	Rate               timeline2.Time           `json:"frameRate"`
-	PresentedSamples   int64                    `json:"presentedSamples"`
-	Audio              bool                     `json:"audio"`
-	RenderProfile      string                   `json:"renderProfile"`
-	Mix                *streammedia.MixEvidence `json:"mix,omitempty"`
-	LUTs               []timeline2.LUTEdit      `json:"luts,omitempty"`
+	Styled             *highStyledProof                     `json:"styled,omitempty"`
+	CaptionRevisionID  string                               `json:"captionRevisionId"`
+	CaptionTrackSHA256 string                               `json:"captionTrackSha256"`
+	WorkspaceID        string                               `json:"workspaceId"`
+	RevisionID         string                               `json:"revisionId"`
+	DownloadURL        string                               `json:"downloadUrl"`
+	SHA256             string                               `json:"sha256"`
+	Bytes              int64                                `json:"bytes"`
+	Frames             int64                                `json:"frames"`
+	Width              int                                  `json:"width"`
+	Height             int                                  `json:"height"`
+	Rate               timeline2.Time                       `json:"frameRate"`
+	PresentedSamples   int64                                `json:"presentedSamples"`
+	Audio              bool                                 `json:"audio"`
+	RenderProfile      string                               `json:"renderProfile"`
+	Mix                *streammedia.MixEvidence             `json:"mix,omitempty"`
+	LUTs               []timeline2.LUTEdit                  `json:"luts,omitempty"`
+	Stream             *streammedia.CompositeStreamEvidence `json:"stream,omitempty"`
 }
 type highRenderView struct {
 	ID          string          `json:"id"`
@@ -91,20 +92,7 @@ func (h *highWorkspace) compositeOpts(p *highProject, d timeline2.Document, styl
 	o := h.renderOpts(p, d).DirectOptions
 	o.StyledCaptions = styled
 	o.LUTs = highRenderLUTs(p, d)
-	plan, e := d.Plan()
-	if e == nil {
-		ref := plan.Frames
-		if styled != nil {
-			for _, c := range styled.Track.Cues {
-				a, b, e := c.FrameRange(plan.FrameRate, plan.Frames)
-				if e == nil && b > a {
-					ref += b - a
-				}
-			}
-		}
-		reference := ref * int64(plan.Width) * int64(plan.Height) * 3
-		o.MaxSpoolBytes = min(3<<30, max(128<<20, reference+(128<<20)))
-	}
+	o.StreamComposite = true
 	return o
 }
 func needsComposite(d timeline2.Document) bool {
@@ -192,8 +180,8 @@ func (h *highWorkspace) startRender(w http.ResponseWriter, r *http.Request, o ma
 	}
 	composite := needsComposite(d)
 	if !hasAudioClips(d) && composite {
-		if _, e = streammedia.AdmitCompositeVideo(d, h.compositeOpts(h.active, d, styled)); e != nil {
-			fail(w, 400, "Current compositor is bounded to verified 720p30 layers and caption budget")
+		if _, e = streammedia.AdmitConfiguredComposite(d, h.compositeOpts(h.active, d, styled)); e != nil {
+			fail(w, 400, "Current composite profile exceeds verified resolution, frame, layer or caption budget")
 			return
 		}
 	}
@@ -319,7 +307,7 @@ func (h *highWorkspace) runRender(j *highRender) {
 	} else if j.Composite {
 		cp := h.compositeOpts(j.Project, j.Doc, j.Styled)
 		cp.Progress = o.Progress
-		out, e = streammedia.RenderCompositeVideo(ctx, t, j.Doc, j.Records, cp)
+		out, e = streammedia.RenderConfiguredComposite(ctx, t, j.Doc, j.Records, cp)
 	} else {
 		out, e = streammedia.RenderDirectVideo(ctx, t, j.Doc, j.Records, o.DirectOptions)
 	}
@@ -383,7 +371,7 @@ func (h *highWorkspace) runRender(j *highRender) {
 			}
 		}
 	}
-	v := highExportView{LUTs: luts, RenderProfile: profile, Mix: mix, Styled: styledProof, CaptionRevisionID: j.CaptionPin.CaptionRevisionID, CaptionTrackSHA256: j.CaptionPin.TrackSHA256, WorkspaceID: j.Workspace, RevisionID: j.Revision, DownloadURL: "/high/exports/" + id, SHA256: hash, Bytes: out.Bytes, Frames: out.Frames, Width: out.Width, Height: out.Height, Rate: out.Rate, PresentedSamples: samples, Audio: audio}
+	v := highExportView{Stream: out.Stream, LUTs: luts, RenderProfile: profile, Mix: mix, Styled: styledProof, CaptionRevisionID: j.CaptionPin.CaptionRevisionID, CaptionTrackSHA256: j.CaptionPin.TrackSHA256, WorkspaceID: j.Workspace, RevisionID: j.Revision, DownloadURL: "/high/exports/" + id, SHA256: hash, Bytes: out.Bytes, Frames: out.Frames, Width: out.Width, Height: out.Height, Rate: out.Rate, PresentedSamples: samples, Audio: audio}
 	old := h.exported
 	h.exported = &highExport{token: id, result: out, info: info, view: v}
 	h.retire(old)

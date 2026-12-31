@@ -249,6 +249,49 @@ func (q *compositeCursor) paint(ctx context.Context, dst []byte, w int) error {
 	}
 	return nil
 }
+
+// A transition is one premultiplied crossfade group, not two independent
+// alpha-over operations. Each clip is graded separately; uncovered pixels
+// are transparent so lower tracks survive throughout the dissolve.
+func (q *compositeCursor) sample(x, y int) timeline2.CrossfadePixel {
+	if q.pixels.Transparent() {
+		return timeline2.CrossfadePixel{}
+	}
+	g := q.geometry.Visible
+	if x < g.X || y < g.Y || x >= g.X+g.Width || y >= g.Y+g.Height {
+		return timeline2.CrossfadePixel{}
+	}
+	var at int
+	if q.identity {
+		at = (y*q.ow + x) * 3
+	} else {
+		if len(q.mapping) == 0 {
+			return timeline2.CrossfadePixel{}
+		}
+		at = int(q.mapping[(y-g.Y)*g.Width+x-g.X])
+	}
+	r, bg, b := q.pix[at], q.pix[at+1], q.pix[at+2]
+	if q.grade != nil {
+		r, bg, b = q.grade.RGB8(r, bg, b)
+	}
+	return timeline2.CrossfadePixel{RGB: q.pixels.Grade(timeline2.RGB8{R: r, G: bg, B: b}), AlphaPermille: q.pixels.AlphaPermille()}
+}
+func paintCrossfade(ctx context.Context, a, b *compositeCursor, dst []byte, w, h int, weights timeline2.CrossfadeWeights) error {
+	if a == nil || b == nil || len(dst) != w*h*3 {
+		return directFail("crossfade layer unavailable")
+	}
+	for y := 0; y < h; y++ {
+		if e := ctx.Err(); e != nil {
+			return e
+		}
+		for x := 0; x < w; x++ {
+			i := (y*w + x) * 3
+			v := weights.Over(a.sample(x, y), b.sample(x, y), timeline2.RGB8{R: dst[i], G: dst[i+1], B: dst[i+2]})
+			dst[i], dst[i+1], dst[i+2] = v.R, v.G, v.B
+		}
+	}
+	return nil
+}
 func writeComplete(w io.Writer, b []byte) error {
 	n, err := w.Write(b)
 	if err == nil && n != len(b) {
@@ -280,7 +323,7 @@ func writeCompositeReference(ctx context.Context, t DirectTools, a CompositeAdmi
 		}
 	}()
 	done := int64(0)
-	err := s.VisitCompositionRuns(ctx, MaxCompositeLayers, func(run timeline2.CompositionRun) error {
+	err := s.VisitTransitionCompositionRuns(ctx, MaxCompositeLayers, func(run timeline2.CompositionRun) error {
 		next := map[int]bool{}
 		for _, i := range run.Visuals {
 			next[i] = true
@@ -303,6 +346,12 @@ func writeCompositeReference(ctx context.Context, t DirectTools, a CompositeAdmi
 				return err
 			}
 			active[i] = q
+		}
+		groups := map[int]timeline2.CompositionCrossfade{}
+		skip := map[int]bool{}
+		for _, g := range run.Crossfades {
+			groups[g.FromVisual] = g
+			skip[g.ToVisual] = true
 		}
 		for f := run.FirstFrame; f < run.EndFrame; f++ {
 			if err := ctx.Err(); err != nil {
@@ -327,7 +376,20 @@ func writeCompositeReference(ctx context.Context, t DirectTools, a CompositeAdmi
 						return e
 					}
 				}
-				if err = q.paint(ctx, canvas, s.Width); err != nil {
+			}
+			for _, i := range run.Visuals {
+				if skip[i] {
+					continue
+				}
+				if g, ok := groups[i]; ok {
+					w, e := g.WeightsAt(f)
+					if e != nil {
+						return e
+					}
+					if e = paintCrossfade(ctx, active[g.FromVisual], active[g.ToVisual], canvas, s.Width, s.Height, w); e != nil {
+						return e
+					}
+				} else if err := active[i].paint(ctx, canvas, s.Width); err != nil {
 					return err
 				}
 			}

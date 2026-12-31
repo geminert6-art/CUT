@@ -33,11 +33,13 @@ type highProject struct {
 	Records          map[string]*highRecord
 	Captions         *highCaptionJournal
 	captionAdmission highCaptionAdmission
+	native           nativeHighProject
 }
 type highWorkspace struct {
 	mu             sync.Mutex
 	root           string
 	identity       os.FileInfo
+	native         nativeHighCollection
 	active         *highProject
 	closing        bool
 	previewCancel  context.CancelFunc
@@ -106,6 +108,15 @@ func (h *highWorkspace) check() error {
 	if h.closing {
 		return errors.New("Collection closing")
 	}
+	if h.native != nil {
+		if e := h.native.Check(); e != nil {
+			return e
+		}
+		if h.active != nil && h.active.native != nil {
+			return h.active.native.Check()
+		}
+		return nil
+	}
 	i, e := os.Lstat(h.root)
 	if e != nil || !i.IsDir() || i.Mode()&os.ModeSymlink != 0 || !os.SameFile(i, h.identity) || i.Mode().Perm()&0077 != 0 {
 		return errors.New("Collection identity changed")
@@ -138,6 +149,9 @@ func (h *highWorkspace) close() {
 		h.active.close()
 		h.active = nil
 	}
+	if h.native != nil {
+		h.native.Close()
+	}
 }
 func (h *highWorkspace) readMeta(id string) (highMeta, string, error) {
 	var m highMeta
@@ -148,24 +162,39 @@ func (h *highWorkspace) readMeta(id string) (highMeta, string, error) {
 		return m, "", e
 	}
 	dir := filepath.Join(h.root, "projects", id)
-	if e := ordinaryDir(dir); e != nil {
-		return m, "", e
+	var b []byte
+	var e error
+	if h.native != nil {
+		p, err := h.native.Project(id)
+		if err != nil {
+			return m, "", err
+		}
+		b, e = p.ReadMeta()
+	} else {
+		if e = ordinaryDir(dir); e != nil {
+			return m, "", e
+		}
+		b, e = readFileBounded(filepath.Join(dir, "project.json"), maxReceipt)
 	}
-	b, e := readFileBounded(filepath.Join(dir, "project.json"), maxReceipt)
 	if e != nil {
 		return m, "", e
 	}
 	if e = strictStruct(b, &m); e != nil || m.ID != id || !assetID.MatchString(m.ProjectID) || label(m.Title) != m.Title {
 		return highMeta{}, "", errors.New("Project receipt differs")
 	}
-	if e = ordinaryDir(filepath.Join(dir, "assets")); e != nil {
-		return highMeta{}, "", e
+	if h.native == nil {
+		if e = ordinaryDir(filepath.Join(dir, "assets")); e != nil {
+			return highMeta{}, "", e
+		}
 	}
 	return m, dir, nil
 }
-func (h *highWorkspace) list() ([]highMeta, error) {
+func (h *highWorkspace) projectIDs() ([]string, error) {
 	if e := h.check(); e != nil {
 		return nil, e
+	}
+	if h.native != nil {
+		return h.native.ProjectIDs(maxProjects)
 	}
 	entries, e := os.ReadDir(filepath.Join(h.root, "projects"))
 	if e != nil {
@@ -174,13 +203,23 @@ func (h *highWorkspace) list() ([]highMeta, error) {
 	if len(entries) > maxProjects {
 		return nil, errors.New("Project limit exceeded")
 	}
-	out := []highMeta{}
+	out := []string{}
 	for _, v := range entries {
-		if !v.IsDir() || !assetID.MatchString(v.Name()) {
-			continue
+		if v.IsDir() && assetID.MatchString(v.Name()) {
+			out = append(out, v.Name())
 		}
-		m, _, e := h.readMeta(v.Name())
-		if e == nil {
+	}
+	return out, nil
+}
+func (h *highWorkspace) list() ([]highMeta, error) {
+	ids, e := h.projectIDs()
+	if e != nil {
+		return nil, e
+	}
+	out := []highMeta{}
+	for _, id := range ids {
+		m, _, err := h.readMeta(id)
+		if err == nil {
 			out = append(out, m)
 		}
 	}
@@ -191,6 +230,13 @@ func (h *highWorkspace) load(ctx context.Context, id string) (*highProject, erro
 	m, dir, e := h.readMeta(id)
 	if e != nil {
 		return nil, e
+	}
+	var native nativeHighProject
+	if h.native != nil {
+		native, e = h.native.Project(id)
+		if e != nil {
+			return nil, e
+		}
 	}
 	j, e := timeline2.OpenJournal(ctx, filepath.Join(dir, "journal"))
 	if e != nil {
@@ -212,7 +258,14 @@ func (h *highWorkspace) load(ctx context.Context, id string) (*highProject, erro
 			j.Close()
 			return nil, ctx.Err()
 		}
-		if rec, x := loadHighRecord(ctx, filepath.Join(dir, "assets", src.AssetID), src); x == nil {
+		var rec *highRecord
+		var x error
+		if native != nil {
+			rec, x = native.LoadRecord(ctx, src)
+		} else {
+			rec, x = loadHighRecord(ctx, filepath.Join(dir, "assets", src.AssetID), src)
+		}
+		if x == nil {
 			records[src.AssetID] = rec
 		}
 	}
@@ -220,7 +273,7 @@ func (h *highWorkspace) load(ctx context.Context, id string) (*highProject, erro
 		j.Close()
 		return nil, ctx.Err()
 	}
-	p := &highProject{Meta: m, Dir: dir, J: j, Records: records}
+	p := &highProject{Meta: m, Dir: dir, J: j, Records: records, native: native}
 	if e = p.openCaptions(ctx, head, d); e != nil {
 		p.close()
 		return nil, e
@@ -271,7 +324,7 @@ func (h *highWorkspace) current() (highState, error) {
 	renderProfile := ""
 	caps["edit"] = !h.highBusy()
 	caps["render"] = false
-	if !h.highBusy() && p.Frames > 0 && p.FrameRate.Denominator == 1 && streammedia.QualifiedDirectRate(p.FrameRate.Numerator) && p.Frames <= p.FrameRate.Numerator*300 && h.tools.FFmpeg != "" && h.tools.FFprobe != "" {
+	if h.native == nil && !h.highBusy() && p.Frames > 0 && p.FrameRate.Denominator == 1 && streammedia.QualifiedDirectRate(p.FrameRate.Numerator) && p.Frames <= p.FrameRate.Numerator*300 && h.tools.FFmpeg != "" && h.tools.FFprobe != "" {
 		ready := true
 		for _, src := range d.Sources {
 			if !h.active.Records[src.AssetID].available(src) {
@@ -294,7 +347,7 @@ func (h *highWorkspace) current() (highState, error) {
 						}
 						_, x = streammedia.AdmitDirectAV(d, av)
 					} else if composite {
-						_, x = streammedia.AdmitCompositeVideo(d, h.compositeOpts(h.active, d, styled))
+						_, x = streammedia.AdmitConfiguredComposite(d, h.compositeOpts(h.active, d, styled))
 					} else {
 						_, x = d.DirectVisualCutPlan()
 					}
@@ -311,9 +364,9 @@ func (h *highWorkspace) current() (highState, error) {
 		}
 	}
 	caps["staticVideoEditing"] = !h.highBusy()
-	caps["lutEditing"] = !h.highBusy()
-	caps["beatMarkers"] = !h.highBusy() && h.tools.FFmpeg != "" && h.tools.FFprobe != ""
-	caps["programPreview"] = !h.highBusy() && h.tools.FFmpeg != "" && h.tools.FFprobe != "" && p.Frames > 0
+	caps["lutEditing"] = h.native == nil && !h.highBusy()
+	caps["beatMarkers"] = h.native == nil && !h.highBusy() && h.tools.FFmpeg != "" && h.tools.FFprobe != ""
+	caps["programPreview"] = h.native == nil && !h.highBusy() && h.tools.FFmpeg != "" && h.tools.FFprobe != "" && p.Frames > 0
 	caps["audioMixEditing"] = !h.highBusy()
 	caps["import"] = !h.highBusy() && h.tools.FFmpeg != "" && h.tools.FFprobe != ""
 	caps["newProject"] = !h.highBusy()
@@ -379,6 +432,15 @@ func (h *highWorkspace) respond(w http.ResponseWriter) {
 	jsonBody(w, 200, s)
 }
 func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
+	// The test-only native collection is not a Windows render, LUT-file or
+	// preview capability. Reject these routes even if a client posts manually.
+	if h.native != nil {
+		switch r.URL.Path {
+		case "/api/high/beat-markers", "/api/high/program-frame", "/api/high/lut/import", "/api/high/render/start", "/api/high/render/cancel":
+			fail(w, 409, "Native media operation has not passed qualification")
+			return
+		}
+	}
 	if r.URL.Path == "/api/high/beat-markers" {
 		h.beatMarkers(w, r)
 		return
@@ -533,8 +595,23 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "Unqualified editorial profile")
 			return
 		}
-		entries, e := os.ReadDir(filepath.Join(h.root, "projects"))
-		if e != nil || len(entries) >= maxProjects {
+		count := 0
+		if h.native != nil {
+			ids, err := h.native.ProjectIDs(maxProjects)
+			if err != nil {
+				fail(w, 409, "Project limit")
+				return
+			}
+			count = len(ids)
+		} else {
+			entries, err := os.ReadDir(filepath.Join(h.root, "projects"))
+			if err != nil {
+				fail(w, 409, "Project limit")
+				return
+			}
+			count = len(entries)
+		}
+		if count >= maxProjects {
 			fail(w, 409, "Project limit")
 			return
 		}
@@ -550,25 +627,36 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 		}
 		m := highMeta{ID: id, ProjectID: pid, Title: label(name)}
 		dir := filepath.Join(h.root, "projects", id)
-		if e = os.Mkdir(dir, 0700); e != nil {
-			fail(w, 409, "Private project creation failed")
-			return
-		}
 		b, _ := json.Marshal(m)
-		if e = os.Mkdir(filepath.Join(dir, "assets"), 0700); e != nil {
-			fail(w, 409, "Private project creation failed")
-			return
-		}
-		if e = writeNew(filepath.Join(dir, "project.json"), b); e != nil {
-			fail(w, 409, "Private project creation failed")
-			return
+		var native nativeHighProject
+		if h.native != nil {
+			native, e = h.native.CreateProject(id, b)
+			if e != nil {
+				fail(w, 409, "Native private project creation failed; retained for review")
+				return
+			}
+		} else {
+			if e = os.Mkdir(dir, 0700); e != nil {
+				fail(w, 409, "Private project creation failed")
+				return
+			}
+			if e = os.Mkdir(filepath.Join(dir, "assets"), 0700); e != nil {
+				fail(w, 409, "Private project creation failed")
+				return
+			}
+			if e = writeNew(filepath.Join(dir, "project.json"), b); e != nil {
+				fail(w, 409, "Private project creation failed")
+				return
+			}
 		}
 		j, e := timeline2.InitJournal(r.Context(), filepath.Join(dir, "journal"), pid, id, d)
 		if e != nil {
 			fail(w, 409, "Journal creation uncertain; retained for review")
 			return
 		}
-		if e = syncDir(dir); e == nil {
+		if native != nil {
+			e = native.Check()
+		} else if e = syncDir(dir); e == nil {
 			e = syncDir(filepath.Dir(dir))
 		}
 		if e != nil || r.Context().Err() != nil {
@@ -576,7 +664,7 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 			fail(w, 409, "Created project retained; reopen to review")
 			return
 		}
-		p := &highProject{Meta: m, Dir: dir, J: j, Records: map[string]*highRecord{}}
+		p := &highProject{Meta: m, Dir: dir, J: j, Records: map[string]*highRecord{}, native: native}
 		head, err := j.Head()
 		if err == nil {
 			err = p.openCaptions(r.Context(), head, d)

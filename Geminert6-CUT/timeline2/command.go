@@ -29,12 +29,14 @@ type Command struct {
 	Audio            *AudioEdit   `json:"audio,omitempty"`
 	Motion           *MotionTrack `json:"motion,omitempty"`
 	Ramp             *SpeedRamp   `json:"ramp,omitempty"`
+	Transition       *Transition  `json:"transition,omitempty"`
+	TransitionID     string       `json:"transitionId,omitempty"`
 	Preset           string       `json:"preset,omitempty"`
 	SpanFrames       int64        `json:"spanFrames,omitempty"`
 	StrengthPermille int          `json:"strengthPermille,omitempty"`
 }
 
-var commandFields = map[string]string{"set-duration": "duration", "set-output": "output", "add-source": "source", "add-track": "trackId kind name", "track-enabled": "trackId enabled", "track-locked": "trackId locked", "rename-track": "trackId name", "insert-clip": "trackId clip", "remove-clip": "clipId", "move-clip": "clipId trackId at", "trim-clip": "clipId start end", "set-speed": "clipId speed", "set-speed-ramp": "clipId ramp", "clear-speed-ramp": "clipId", "set-speed-ramp-preset": "clipId preset strengthPermille", "set-video": "clipId video", "set-motion": "clipId motion", "clear-motion": "clipId", "set-motion-preset": "clipId preset spanFrames strengthPermille", "set-audio": "clipId audio", "clip-enabled": "clipId enabled", "split-clip": "clipId newId at"}
+var commandFields = map[string]string{"set-duration": "duration", "set-output": "output", "add-source": "source", "add-track": "trackId kind name", "track-enabled": "trackId enabled", "track-locked": "trackId locked", "rename-track": "trackId name", "insert-clip": "trackId clip", "remove-clip": "clipId", "move-clip": "clipId trackId at", "trim-clip": "clipId start end", "set-speed": "clipId speed", "set-speed-ramp": "clipId ramp", "clear-speed-ramp": "clipId", "set-speed-ramp-preset": "clipId preset strengthPermille", "set-video": "clipId video", "set-motion": "clipId motion", "set-transition": "transition", "remove-transition": "transitionId", "clear-motion": "clipId", "set-motion-preset": "clipId preset spanFrames strengthPermille", "set-audio": "clipId audio", "clip-enabled": "clipId enabled", "split-clip": "clipId newId at"}
 
 func (c Command) Bytes() ([]byte, error) {
 	raw, e := json.Marshal(c)
@@ -58,13 +60,18 @@ func (c Command) Bytes() ([]byte, error) {
 			return nil, bad("missing command member")
 		}
 	}
-	for _, id := range []string{c.TrackID, c.ClipID, c.NewID} {
+	for _, id := range []string{c.TrackID, c.ClipID, c.NewID, c.TransitionID} {
 		if id != "" && !uuid.MatchString(id) {
 			return nil, bad("command identity")
 		}
 	}
 	if c.Name != "" && !validLabel(c.Name) {
 		return nil, bad("command label")
+	}
+	if c.Transition != nil {
+		if err := validateTransition(*c.Transition); err != nil {
+			return nil, err
+		}
 	}
 	if c.Op == "set-speed-ramp-preset" && (!validSpeedPreset(c.Preset) || !inRange(c.StrengthPermille, 1, 1000)) {
 		return nil, bad("invalid speed-ramp preset request")
@@ -166,6 +173,10 @@ func (c Command) edit() (Edit, error) {
 		return TrimClip(c.ClipID, *c.Start, *c.End), nil
 	case "set-audio":
 		return SetAudio(c.ClipID, *c.Audio), nil
+	case "set-transition":
+		return SetTransition(*c.Transition), nil
+	case "remove-transition":
+		return RemoveTransition(c.TransitionID), nil
 	case "set-motion":
 		return SetMotion(c.ClipID, *c.Motion), nil
 	case "clear-motion":

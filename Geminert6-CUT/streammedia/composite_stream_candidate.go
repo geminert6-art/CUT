@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"math"
 	"os"
@@ -19,7 +20,7 @@ import (
 	"github.com/geminert6-art/cut/timeline2"
 )
 
-// CompositeStreamAdmission is a separate, initially silent-only qualification
+// CompositeStreamAdmission describes explicit streaming qualification
 // profile. RGBReferenceBytes counts the bytes generated per pass, not bytes
 // stored on disk: there are three independently generated passes.
 type CompositeStreamAdmission struct {
@@ -29,10 +30,13 @@ type CompositeStreamAdmission struct {
 }
 
 type CompositeStreamEvidence struct {
-	ReferenceRGBBytes int64
-	ReferenceSHA256   string
-	ReferencePasses   int64
-	ComparedFrames    int64
+	ReferenceRGBBytes    int64
+	ReferenceSHA256      string
+	ReferencePasses      int64
+	ComparedFrames       int64
+	CaptionBaseRGBBytes  int64
+	CaptionBaseSHA256    string
+	StyledComparedFrames int64
 }
 
 // AdmitCompositeStreamCandidate deliberately retains the same geometry, layer,
@@ -108,7 +112,7 @@ func AdmitCompositeStreamWideCandidate(d timeline2.Document, o DirectOptions) (C
 			return z, directFail("wide candidate cannot discard audio")
 		}
 	}
-	p, e := d.PrepareAnimatedComposition()
+	p, e := d.PrepareTransitionComposition()
 	if e != nil {
 		return z, e
 	}
@@ -179,10 +183,50 @@ func AdmitCompositeStreamWideCandidate(d timeline2.Document, o DirectOptions) (C
 			return z, directFail("wide candidate layer pixel-work budget exceeded")
 		}
 	}
-	if e = s.VisitCompositionRuns(context.Background(), MaxCompositeLayers, func(timeline2.CompositionRun) error { return nil }); e != nil {
+	if e = s.VisitTransitionCompositionRuns(context.Background(), MaxCompositeLayers, func(run timeline2.CompositionRun) error {
+		a.LayerPixels += int64(len(run.Crossfades)) * canvasPixels * (run.EndFrame - run.FirstFrame)
+		if a.LayerPixels > MaxCompositeLayerPixels {
+			return directFail("wide crossfade pixel-work budget exceeded")
+		}
+		return nil
+	}); e != nil {
 		return z, e
 	}
 	return CompositeStreamAdmission{CompositeAdmission: a, ReferencePasses: 3, ReferenceRGBBytes: a.ReferenceBytes}, nil
+}
+
+// AdmitCompositeStreamStyledCandidate adds an explicit caption proof to the
+// wide candidate. No captionless candidate can accept a styled request.
+// Resource accounting includes 3 rasterizations + 2 RGBA proofs; the two
+// extra output decodes are charged separately from the underlying YUV proofs.
+func AdmitCompositeStreamStyledCandidate(d timeline2.Document, o DirectOptions) (CompositeStreamAdmission, error) {
+	var z CompositeStreamAdmission
+	if o.StyledCaptions == nil {
+		return z, directFail("explicit streaming styled caption spec required")
+	}
+	silent := o
+	silent.StyledCaptions = nil
+	a, e := AdmitCompositeStreamWideCandidate(d, silent)
+	if e != nil {
+		return z, e
+	}
+	p := a.Composition.Timeline
+	pixels := int64(p.Width) * int64(p.Height)
+	if p.Frames > o.StyledCaptions.MaxPixelWork/(5*pixels) {
+		return z, directFail("streaming styled rasterization/readback work exceeds budget")
+	}
+	a.captions, e = admitCompositeCaptions(d, p, o.StyledCaptions)
+	if e != nil {
+		return z, e
+	}
+	a.CaptionActiveFrames = a.captions.active
+	a.CaptionReferenceBytes = a.captions.active * pixels * 3
+	if a.ReservedBytes > math.MaxInt64-StyledCaptionScratch || 2*p.Frames > o.MaxDecodedFrames-a.DecodeFrames {
+		return z, directFail("streaming styled storage or decoded-frame budget exceeded")
+	}
+	a.ReservedBytes += StyledCaptionScratch
+	a.DecodeFrames += 2 * p.Frames
+	return a, nil
 }
 
 // runCompositePipe connects two cooperating stages through a bounded kernel
@@ -243,18 +287,40 @@ func runCompositePipe(parent context.Context, produce func(context.Context, io.W
 }
 
 type streamCompositeReference struct {
-	ctxSources map[string]*timeline2.Video
-	records    map[string]DirectAsset
-	a          CompositeStreamAdmission
-	tools      DirectTools
-	expected   string
+	ctxSources             map[string]*timeline2.Video
+	records                map[string]DirectAsset
+	a                      CompositeStreamAdmission
+	tools                  DirectTools
+	expected, expectedBase string
 }
 
 func (r *streamCompositeReference) produce(ctx context.Context, out io.Writer) error {
-	h := sha256.New()
-	w := &cappedWriter{w: io.MultiWriter(out, h), left: r.a.ReferenceRGBBytes}
-	if err := writeCompositeReference(ctx, r.tools, r.a.CompositeAdmission, r.ctxSources, r.records, w, nil, nil); err != nil {
-		return err
+	return r.producePass(ctx, out, nil)
+}
+
+func (r *streamCompositeReference) producePass(ctx context.Context, out io.Writer, styled *streamCaptionProofWriter) error {
+	h, baseHash := sha256.New(), sha256.New()
+	post := io.MultiWriter(out, h)
+	var base io.Writer
+	var capBase *cappedWriter
+	if r.a.captions != nil {
+		baseSink := io.Writer(baseHash)
+		if styled != nil {
+			// The frame comparator runs synchronously before forwarding
+			// the painted RGB to the concurrent YUV-proof pipe. A second
+			// independently decoded RGBA stream is consumed one frame at
+			// a time by that comparator. No circular inter-pipe waits.
+			baseSink = io.MultiWriter(styled.baseWriter(), baseHash)
+			post = io.MultiWriter(styled, out, h)
+		}
+		capBase = &cappedWriter{w: baseSink, left: r.a.CaptionReferenceBytes}
+		base = capBase
+	} else if styled != nil {
+		return directFail("unexpected streamed caption verifier")
+	}
+	w := &cappedWriter{w: post, left: r.a.ReferenceRGBBytes}
+	if e := writeCompositeReference(ctx, r.tools, r.a.CompositeAdmission, r.ctxSources, r.records, w, base, nil); e != nil {
+		return e
 	}
 	if w.n != r.a.ReferenceRGBBytes {
 		return directFail("streaming RGB reference byte count differs")
@@ -263,11 +329,123 @@ func (r *streamCompositeReference) produce(ctx context.Context, out io.Writer) e
 	if r.expected != "" && sum != r.expected {
 		return directFail("independently regenerated RGB reference differs")
 	}
-	// The caller only reads or uses expected after runCompositePipe has
-	// joined its producer goroutine. Maps/admission are detached/read-only
-	// for the complete render job.
+	if capBase != nil {
+		if capBase.n != r.a.CaptionReferenceBytes {
+			return directFail("streamed active pre-caption byte count differs")
+		}
+		bsum := hex.EncodeToString(baseHash.Sum(nil))
+		if r.expectedBase != "" && bsum != r.expectedBase {
+			return directFail("independently regenerated pre-caption reference differs")
+		}
+		r.expectedBase = bsum
+	}
+	// The caller reads expected and expectedBase only after joining the
+	// reference-generation goroutine. No per-duration frame allocation.
 	r.expected = sum
 	return ctx.Err()
+}
+
+// streamCaptionProofWriter is deliberately synchronous: the compositor calls
+// baseWriter once before painting each active frame, then Write once for the
+// completed frame (whether caption active or not). Enforce that contract and
+// retain only a single unpainted frame, a single expected frame and a single
+// independently decoded output frame, all RGBA. The unchanged full-frame and
+// visibility comparison is therefore identical to the disk-spooled verifier.
+type streamCaptionProofWriter struct {
+	ctx                            context.Context
+	a                              *compositeCaptionAdmission
+	p                              timeline2.Plan
+	got                            *framePipe
+	original, expected, decoded    []byte
+	h1, h2                         hash.Hash
+	frame, active, visible, strong int64
+	index                          int
+	baseReady                      bool
+}
+type streamBaseWriter struct{ w *streamCaptionProofWriter }
+
+func newStreamCaptionProofWriter(ctx context.Context, p timeline2.Plan, a *compositeCaptionAdmission, got *framePipe) *streamCaptionProofWriter {
+	n := p.Width * p.Height * 4
+	return &streamCaptionProofWriter{ctx: ctx, a: a, p: p, got: got, original: make([]byte, n), expected: make([]byte, n), decoded: make([]byte, n), h1: sha256.New(), h2: sha256.New()}
+}
+func (w *streamCaptionProofWriter) baseWriter() io.Writer { return streamBaseWriter{w} }
+func (b streamBaseWriter) Write(rgb []byte) (int, error) {
+	w := b.w
+	if e := w.ctx.Err(); e != nil {
+		return 0, e
+	}
+	index := w.index
+	if w.frame >= w.p.Frames || !captionActive(w.a.spans, &index, w.frame) || w.baseReady || len(rgb)*4 != len(w.original)*3 {
+		return 0, directFail("streamed active pre-caption frame order/geometry differs")
+	}
+	rgbToRGBA(rgb, w.original)
+	w.baseReady = true
+	return len(rgb), nil
+}
+func (w *streamCaptionProofWriter) Write(rgb []byte) (int, error) {
+	if e := w.ctx.Err(); e != nil {
+		return 0, e
+	}
+	if w.frame >= w.p.Frames || len(rgb)*4 != len(w.expected)*3 {
+		return 0, directFail("streamed post-caption reference order/geometry differs")
+	}
+	on := captionActive(w.a.spans, &w.index, w.frame)
+	if on != w.baseReady {
+		return 0, directFail("streamed pre/post-caption pairing differs")
+	}
+	rgbToRGBA(rgb, w.expected)
+	pre := w.expected
+	if on {
+		pre = w.original
+		w.active++
+	}
+	if _, e := io.ReadFull(w.got.rd, w.decoded); e != nil {
+		return 0, directFail("streamed independent RGBA frame missing")
+	}
+	strong, visible, e := compareStyledFrame(pre, w.expected, w.decoded, on)
+	if e != nil {
+		return 0, e
+	}
+	w.strong += strong
+	if visible {
+		w.visible++
+	}
+	w.h1.Write(w.expected)
+	w.h2.Write(w.decoded)
+	w.frame++
+	w.baseReady = false
+	return len(rgb), nil
+}
+func (w *streamCaptionProofWriter) finish() (DirectCaptionEvidence, error) {
+	var z DirectCaptionEvidence
+	if w.frame != w.p.Frames || w.active != w.a.active || w.baseReady {
+		return z, directFail("streaming caption proof frame count differs")
+	}
+	if e := w.got.finish(); e != nil {
+		return z, e
+	}
+	return DirectCaptionEvidence{TrackSHA256: w.a.style.hash, FontSHA256: w.a.style.face.Receipt.SHA256, Frames: w.frame, ActiveFrames: w.active, VisibleFrames: w.visible, StrongChangedPixels: w.strong, ReferenceRGBA: hex.EncodeToString(w.h1.Sum(nil)), DecodedRGBA: hex.EncodeToString(w.h2.Sum(nil))}, w.ctx.Err()
+}
+func (r *streamCompositeReference) produceStyledProof(ctx context.Context, out io.Writer, output string, raw bool, proof *DirectCaptionEvidence) error {
+	if r.a.captions == nil || proof == nil {
+		return directFail("explicit streaming styled proof requested")
+	}
+	p := r.a.Composition.Timeline
+	got, e := openRGBAFrames(ctx, r.tools, output, 0, "", raw)
+	if e != nil {
+		return e
+	}
+	defer got.abort()
+	w := newStreamCaptionProofWriter(ctx, p, r.a.captions, got)
+	if e = r.producePass(ctx, out, w); e != nil {
+		return e
+	}
+	x, e := w.finish()
+	if e != nil {
+		return e
+	}
+	*proof = x
+	return nil
 }
 
 func streamingRawInput(p timeline2.Plan) []string {
@@ -366,6 +544,12 @@ func RenderCompositeStreamCandidate(ctx context.Context, t DirectTools, d timeli
 // software/native acceptance and higher-duration qualification.
 func RenderCompositeStreamWideCandidate(ctx context.Context, t DirectTools, d timeline2.Document, records map[string]DirectAsset, o DirectOptions) (*DirectResult, CompositeStreamEvidence, error) {
 	return renderCompositeStreamCandidate(ctx, t, d, records, o, AdmitCompositeStreamWideCandidate)
+}
+
+// RenderCompositeStreamStyledCandidate proves both complete YUV readbacks
+// and pre/post-caption RGBA visibility without a duration-sized raw spool.
+func RenderCompositeStreamStyledCandidate(ctx context.Context, t DirectTools, d timeline2.Document, records map[string]DirectAsset, o DirectOptions) (*DirectResult, CompositeStreamEvidence, error) {
+	return renderCompositeStreamCandidate(ctx, t, d, records, o, AdmitCompositeStreamStyledCandidate)
 }
 func renderCompositeStreamCandidate(ctx context.Context, t DirectTools, d timeline2.Document, records map[string]DirectAsset, o DirectOptions, admit func(timeline2.Document, DirectOptions) (CompositeStreamAdmission, error)) (*DirectResult, CompositeStreamEvidence, error) {
 	var z CompositeStreamEvidence
@@ -517,10 +701,24 @@ func renderCompositeStreamCandidate(ctx context.Context, t DirectTools, d timeli
 		if err = t.verify(ctx, r.Path, want, raw); err != nil {
 			return nil, z, fmt.Errorf("streaming output clock evidence: %w", err)
 		}
-		if err = runCompositePipe(ctx, ref.produce, func(c context.Context, in *os.File) error {
+		var styledProof DirectCaptionEvidence
+		produce := ref.produce
+		if a.captions != nil {
+			produce = func(c context.Context, w io.Writer) error {
+				return ref.produceStyledProof(c, w, r.Path, raw, &styledProof)
+			}
+		}
+		if err = runCompositePipe(ctx, produce, func(c context.Context, in *os.File) error {
 			return verifyStreamingComposite(c, t, p, in, r.Path, raw, o.Progress)
 		}); err != nil {
 			return nil, z, err
+		}
+		if a.captions != nil {
+			if r.Styled == nil {
+				r.Styled = &styledProof
+			} else if *r.Styled != styledProof {
+				return nil, z, directFail("streaming stored/presented RGBA caption proof differs")
+			}
 		}
 	}
 	for id, old := range prior {
@@ -541,6 +739,15 @@ func renderCompositeStreamCandidate(ctx context.Context, t DirectTools, d timeli
 		return nil, z, directFail("missing streaming reference SHA")
 	}
 	r.SHA256, r.Bytes, r.Frames, r.Width, r.Height, r.Rate = h, saved.Size(), p.Frames, p.Width, p.Height, rate
+	evidence := CompositeStreamEvidence{ReferenceRGBBytes: a.ReferenceRGBBytes, ReferenceSHA256: ref.expected, ReferencePasses: a.ReferencePasses, ComparedFrames: 2 * p.Frames}
+	if a.captions != nil {
+		if r.Styled == nil || r.Styled.ActiveFrames != a.CaptionActiveFrames || !validDigest(ref.expectedBase) {
+			return nil, z, directFail("missing streaming caption/base proof")
+		}
+		evidence.CaptionBaseRGBBytes = a.CaptionReferenceBytes
+		evidence.CaptionBaseSHA256 = ref.expectedBase
+		evidence.StyledComparedFrames = 2 * p.Frames
+	}
 	ok = true
-	return r, CompositeStreamEvidence{ReferenceRGBBytes: a.ReferenceRGBBytes, ReferenceSHA256: ref.expected, ReferencePasses: a.ReferencePasses, ComparedFrames: 2 * p.Frames}, nil
+	return r, evidence, nil
 }

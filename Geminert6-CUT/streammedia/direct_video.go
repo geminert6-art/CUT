@@ -33,6 +33,7 @@ type DirectOptions struct {
 	OnOrphan                                                func(*DirectResult)
 	StyledCaptions                                          *DirectCaptionSpec
 	LUTs                                                    map[string]*colorlut.LUT
+	StreamComposite                                         bool
 }
 type DirectResult struct {
 	Path, SHA256  string
@@ -40,6 +41,7 @@ type DirectResult struct {
 	Width, Height int
 	Rate          timeline2.Time
 	Styled        *DirectCaptionEvidence
+	Stream        *CompositeStreamEvidence
 	dir           string
 	dirInfo       os.FileInfo
 	release       func()

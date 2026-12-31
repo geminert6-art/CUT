@@ -37,20 +37,32 @@ func (p PixelPipeline) Over(src, dst RGB8) RGB8 {
 	if p.alpha == 0 {
 		return dst
 	}
-	if p.brightness == 0 && p.contrast == 1000 && p.saturation == 1000 && p.alpha == 1000 {
+	g := p.Grade(src)
+	if p.alpha == 1000 {
+		return g
+	}
+	blend := func(s, d uint8) uint8 { return uint8((int64(s)*p.alpha + int64(d)*(1000-p.alpha) + 500) / 1000) }
+	return RGB8{blend(g.R, dst.R), blend(g.G, dst.G), blend(g.B, dst.B)}
+}
+
+// Grade returns the unassociated RGB after the same color operator used by
+// Over. Apply any verified clip LUT before calling this function; Alpha is
+// separate so a crossfade can mix premultiplied coverage only once.
+func (p PixelPipeline) Grade(src RGB8) RGB8 {
+	if p.brightness == 0 && p.contrast == 1000 && p.saturation == 1000 {
 		return src
 	}
 	y := 2126*int64(src.R) + 7152*int64(src.G) + 722*int64(src.B)
 	const scale = int64(10_000_000)
 	const mid = (255 * scale) / 2
-	channel := func(s, d uint8) uint8 {
+	channel := func(s uint8) uint8 {
 		sat := 1000*y + p.saturation*(int64(s)*10000-y)
 		num := mid*1000 + (sat-mid)*p.contrast + 255*p.brightness*scale
-		grade := max(int64(0), min(int64(255), roundedRatio(num, 1000*scale)))
-		return uint8((grade*p.alpha + int64(d)*(1000-p.alpha) + 500) / 1000)
+		return uint8(max(int64(0), min(int64(255), roundedRatio(num, 1000*scale))))
 	}
-	return RGB8{channel(src.R, dst.R), channel(src.G, dst.G), channel(src.B, dst.B)}
+	return RGB8{channel(src.R), channel(src.G), channel(src.B)}
 }
+func (p PixelPipeline) AlphaPermille() int { return int(p.alpha) }
 
 // PreparedLayer carries the exact CFR cursor, integer sampling geometry, and
 // color/opacity operator for one visual. The slice is indexed by the values in
@@ -70,18 +82,30 @@ type CompositionPlan struct {
 	Layers   []PreparedLayer
 }
 
-func (d Document) PrepareComposition() (CompositionPlan, error) { return d.prepareComposition(false) }
+func (d Document) PrepareComposition() (CompositionPlan, error) {
+	return d.prepareComposition(false, false)
+}
 
 // PrepareAnimatedComposition opts in to per-frame layout. Consumers must call
 // PreparedLayer.AtFrame for every frame and budget dynamic visible pixels.
 func (d Document) PrepareAnimatedComposition() (CompositionPlan, error) {
-	return d.prepareComposition(true)
+	return d.prepareComposition(true, false)
 }
 
-func (d Document) prepareComposition(allowMotion bool) (CompositionPlan, error) {
+// PrepareTransitionComposition explicitly opts into both per-frame motion
+// and crossfade groups. A renderer must use VisitTransitionCompositionRuns
+// and compose each paired group once over the lower track stack.
+func (d Document) PrepareTransitionComposition() (CompositionPlan, error) {
+	return d.prepareComposition(true, true)
+}
+
+func (d Document) prepareComposition(allowMotion, allowTransitions bool) (CompositionPlan, error) {
 	p, err := d.Plan()
 	if err != nil {
 		return CompositionPlan{}, err
+	}
+	if !allowTransitions && len(p.Transitions) > 0 {
+		return CompositionPlan{}, bad("this adapter has not enabled same-track crossfade groups")
 	}
 	byID := make(map[string]Source, len(d.Sources))
 	for _, source := range d.Sources {
@@ -127,7 +151,8 @@ type CompositionRun struct {
 	FirstFrame int64 `json:"firstFrame"`
 	EndFrame   int64 `json:"endFrame"`
 	// Indices in Plan.Visuals, from bottom to top. Empty means a black interval.
-	Visuals []int `json:"visuals"`
+	Visuals    []int                  `json:"visuals"`
+	Crossfades []CompositionCrossfade `json:"crossfades,omitempty"`
 }
 
 type compositionEvent struct {
@@ -141,9 +166,22 @@ type compositionEvent struct {
 // visitor may observe its first run the entire layer budget and event schedule
 // are validated; a bad later overlap cannot leak a partial accepted schedule.
 func (p Plan) VisitCompositionRuns(ctx context.Context, maxLayers int, visit func(CompositionRun) error) error {
+	if len(p.Transitions) != 0 {
+		return bad("static composition cannot consume transitions")
+	}
+	return p.visitCompositionRuns(ctx, maxLayers, visit)
+}
+
+// VisitTransitionCompositionRuns is opt-in. Count both live original decoders
+// in an overlapping group against maxLayers, even at a zero-weight endpoint.
+func (p Plan) VisitTransitionCompositionRuns(ctx context.Context, maxLayers int, visit func(CompositionRun) error) error {
+	return p.visitCompositionRuns(ctx, maxLayers, visit)
+}
+
+func (p Plan) visitCompositionRuns(ctx context.Context, maxLayers int, visit func(CompositionRun) error) error {
 	if ctx == nil || visit == nil || !inRange(maxLayers, 1, 16) || p.Frames < 0 || p.Frames > MaxFrames ||
-		len(p.Visuals) > MaxClips || len(p.Transitions) != 0 {
-		return bad("invalid composition bounds/unsupported transition")
+		len(p.Visuals) > MaxClips || len(p.Transitions) > MaxTransitions {
+		return bad("invalid composition bounds")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -183,44 +221,74 @@ func (p Plan) VisitCompositionRuns(ctx context.Context, maxLayers int, visit fun
 		}
 		return a.index < b.index
 	})
-	var active [MaxTracks]int // index+1, zero means no layer.
+	groups, err := p.compileCrossfadeGroups()
+	if err != nil {
+		return err
+	}
+	var active [MaxTracks][2]int // visual index plus one; chronological per track
 	count := 0
-	for _, ev := range events {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
+	observed := make(map[[2]int]bool)
+	process := func(ev compositionEvent, preflight bool) error {
+		slots := &active[ev.order]
+		id := ev.index + 1
 		if ev.enter {
-			if active[ev.order] != 0 {
-				return bad("overlapping clips on one composition track")
+			if slots[0] == 0 {
+				slots[0] = id
+			} else {
+				if slots[1] != 0 {
+					return bad("triple overlap on composition track")
+				}
+				key := [2]int{slots[0] - 1, ev.index}
+				g, ok := groups[key]
+				if !ok || g.FirstFrame != ev.at {
+					return bad("undeclared or invalid composition overlap")
+				}
+				slots[1] = id
+				if preflight {
+					observed[key] = true
+				}
 			}
 			count++
 			if count > maxLayers {
 				return bad("composition exceeds layer budget")
 			}
-			active[ev.order] = ev.index + 1
 		} else {
-			if active[ev.order] != ev.index+1 {
-				return bad("unbalanced composition events")
+			if slots[0] != id {
+				return bad("unbalanced composition events or nonadjacent overlap")
 			}
-			active[ev.order] = 0
+			slots[0], slots[1] = slots[1], 0
 			count--
 		}
+		return nil
 	}
-	if count != 0 {
-		return bad("unclosed composition interval")
+	// Validate the whole schedule before emitting a callback.
+	for _, ev := range events {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := process(ev, true); err != nil {
+			return err
+		}
 	}
-
+	if count != 0 || len(observed) != len(groups) {
+		return bad("unclosed composition intervals or unused crossfades")
+	}
 	emit := func(a, b int64) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		stack := make([]int, 0, count)
-		for _, slot := range active {
-			if slot != 0 {
-				stack = append(stack, slot-1)
+		var crossfades []CompositionCrossfade
+		for _, slots := range active {
+			if slots[0] != 0 {
+				stack = append(stack, slots[0]-1)
+			}
+			if slots[1] != 0 {
+				stack = append(stack, slots[1]-1)
+				crossfades = append(crossfades, groups[[2]int{slots[0] - 1, slots[1] - 1}])
 			}
 		}
-		if err := visit(CompositionRun{a, b, stack}); err != nil {
+		if err := visit(CompositionRun{FirstFrame: a, EndFrame: b, Visuals: stack, Crossfades: crossfades}); err != nil {
 			return err
 		}
 		return ctx.Err()
@@ -233,12 +301,8 @@ func (p Plan) VisitCompositionRuns(ctx context.Context, maxLayers int, visit fun
 			}
 			at = ev.at
 		}
-		if ev.enter {
-			active[ev.order] = ev.index + 1
-			count++
-		} else {
-			active[ev.order] = 0
-			count--
+		if err := process(ev, false); err != nil {
+			return err
 		}
 	}
 	if at < p.Frames {

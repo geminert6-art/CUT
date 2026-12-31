@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/geminert6-art/cut/captions/raster"
+	"github.com/geminert6-art/cut/captions/stylev2"
 	"github.com/geminert6-art/cut/colorlut"
 	"github.com/geminert6-art/cut/timeline2"
 )
@@ -607,5 +609,232 @@ func TestActualCompositeStreamWideProfiles(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestStreamCaptionPairingGuards(t *testing.T) {
+	p := timeline2.Plan{Width: 2, Height: 2, Frames: 2}
+	a := &compositeCaptionAdmission{spans: []captionSpan{{1, 2}}, active: 1}
+	w := newStreamCaptionProofWriter(context.Background(), p, a, nil)
+	frame := make([]byte, 12)
+	if _, e := w.baseWriter().Write(frame); e == nil {
+		t.Fatal("base written on inactive frame")
+	}
+	w.frame = 1
+	if _, e := w.Write(frame); e == nil {
+		t.Fatal("missing active base accepted")
+	}
+	if _, e := w.baseWriter().Write(frame[:9]); e == nil {
+		t.Fatal("short base accepted")
+	}
+	if _, e := w.baseWriter().Write(frame); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := w.baseWriter().Write(frame); e == nil {
+		t.Fatal("duplicate base accepted")
+	}
+	if _, e := w.Write(frame[:9]); e == nil {
+		t.Fatal("short post accepted")
+	}
+	if _, e := w.finish(); e == nil {
+		t.Fatal("unfinished paired frame accepted")
+	}
+}
+
+func streamCaptionFixture(end timeline2.Time) *DirectCaptionSpec {
+	style := stylev2.Style{FontID: raster.DejaVuID, FontSizeBps: 550, LineHeightBps: 12000, TextColor: "#ffffffff", Outline: stylev2.Outline{Enabled: true, WidthMilliEm: 55, Color: "#ff962aff"}, Shadow: stylev2.Shadow{Enabled: true, OffsetYMilliEm: 50, BlurMilliEm: 60, Color: "#000000cc"}, Background: stylev2.Background{Enabled: true, Color: "#142030e0", PaddingXMilliEm: 250, PaddingYMilliEm: 150, RadiusMilliEm: 140}, Position: stylev2.Position{XBps: 5000, YBps: 8500, Anchor: "bottom-center", Align: "center", MaxWidthBps: 9000, Direction: "auto"}, Animation: stylev2.Animation{Keyframes: []stylev2.Keyframe{}}}
+	return &DirectCaptionSpec{Track: stylev2.Track{Version: 2, Cues: []stylev2.Cue{{ID: recID(80), Start: compositeTime(0, 1), End: end, Text: "Stream proof", Style: style}}}, Face: raster.BundledFace(), MaxCues: 8, MaxPixelWork: 6_000_000_000}
+}
+
+func TestActualCompositeStreamStyledProfiles(t *testing.T) {
+	if testing.Short() || os.Getenv("CUT_TEST_STREAM_STYLED") != "1" {
+		t.Skip("set CUT_TEST_STREAM_STYLED=1 explicitly")
+	}
+	ff, fp := os.Getenv("CUT_TEST_FFMPEG"), os.Getenv("CUT_TEST_FFPROBE")
+	if !filepath.IsAbs(ff) || !filepath.IsAbs(fp) {
+		t.Fatal("explicit media tools")
+	}
+	for _, cfg := range []struct {
+		w, h int
+		fps  int64
+	}{{1280, 720, 30}, {3840, 2160, 240}, {2160, 3840, 240}} {
+		t.Run(fmt.Sprintf("%dx%d-%d", cfg.w, cfg.h, cfg.fps), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+			defer cancel()
+			tools := DirectTools{ff, fp}
+			root := t.TempDir()
+			jobs := filepath.Join(root, "jobs")
+			if e := os.Mkdir(jobs, 0700); e != nil {
+				t.Fatal(e)
+			}
+			path := filepath.Join(root, "stream-styled.mp4")
+			writeCompositeFixture(t, ff, path, 1, cfg.fps, false)
+			v, e := DiscoverDirectVideo(ctx, fp, path, 20)
+			if e != nil {
+				t.Fatal(e)
+			}
+			hash, old, e := digestOrdinary(ctx, path, 20<<20)
+			if e != nil {
+				t.Fatal(e)
+			}
+			id := recID(1)
+			assets := map[string]DirectAsset{id: {Path: path, SHA256: hash, Bytes: old.Size()}}
+			grade, e := colorlut.Parse("cube", []byte("LUT_1D_SIZE 2\n1 1 1\n0 0 0\n"))
+			if e != nil {
+				t.Fatal(e)
+			}
+			inf := grade.Info()
+			n := timeline2.NeutralMotionPose()
+			m := n
+			m.OffsetXPPM = 70000
+			m.ScalePermille = 1200
+			ve := timeline2.VideoEdit{Fit: "contain", OpacityPermille: 1000, Transform: &timeline2.TransformEdit{ScalePermille: 500}, Motion: &timeline2.MotionTrack{Keys: []timeline2.MotionKey{{At: compositeTime(0, 1), Curve: "linear", MotionPose: n}, {At: compositeTime(1, cfg.fps), Curve: "hold", MotionPose: m}}}, LUT: &timeline2.LUTEdit{SourceSHA256: inf.SHA256, TransformSHA256: inf.TransformSHA256, Format: inf.Format, IntensityPermille: 700}}
+			doc := compositeTestDoc()
+			doc.Output.Width, doc.Output.Height = cfg.w, cfg.h
+			doc.Output.FrameRate = compositeTime(cfg.fps, 1)
+			doc.Duration = compositeTime(3, cfg.fps)
+			doc.Sources = []timeline2.Source{{AssetID: id, Video: &v}}
+			doc.Tracks = []timeline2.Track{{ID: recID(35), Name: "Motion with black gap", Kind: "video", Enabled: true, Clips: []timeline2.Clip{{ID: recID(36), AssetID: id, At: compositeTime(1, cfg.fps), Start: compositeTime(1, cfg.fps), End: compositeTime(3, cfg.fps), Speed: compositeTime(1, 1), Enabled: true, Video: &ve}}}}
+			o := compositeTestOptions(jobs)
+			o.MaxSpoolBytes = 4 << 20
+			o.MaxOutputBytes = 4 << 20
+			o.LUTs = map[string]*colorlut.LUT{inf.TransformSHA256: grade}
+			o.StyledCaptions = streamCaptionFixture(compositeTime(2, cfg.fps))
+			if cfg.h == 3840 {
+				// The same font-relative outline is 12 pixels at this
+				// portrait height, exceeding the existing 8-pixel gate.
+				// Refuse that request before using a qualified 7px outline.
+				if _, e := AdmitCompositeStreamStyledCandidate(doc, o); e == nil {
+					t.Fatal("oversized portrait outline admitted")
+				}
+				o.StyledCaptions.Track.Cues[0].Style.Outline.WidthMilliEm = 35
+			}
+
+			var reserved int64
+			reserves, releases := 0, 0
+			o.Reserve = func(_ context.Context, p string, k int64) (func(), error) {
+				if p != jobs || k != o.MaxSpoolBytes+o.MaxOutputBytes+StyledCaptionScratch || reserved != 0 {
+					return nil, fmt.Errorf("styled streaming reservation differs")
+				}
+				reserved = k
+				reserves++
+				return func() { reserved = 0; releases++ }, nil
+			}
+			o.OnOrphan = func(*DirectResult) { t.Error("styled streaming orphan") }
+			a, e := AdmitCompositeStreamStyledCandidate(doc, o)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if a.CaptionReferenceBytes != 2*int64(cfg.w*cfg.h*3) || a.CaptionActiveFrames != 2 || a.ReferencePasses != 3 {
+				t.Fatal(a)
+			}
+			bad := o
+			bad.MaxDecodedFrames = a.DecodeFrames - 1
+			if _, e = AdmitCompositeStreamStyledCandidate(doc, bad); e == nil {
+				t.Fatal("RGBA decode work omitted")
+			}
+			bad = o
+			ss := *o.StyledCaptions
+			ss.MaxPixelWork = int64(cfg.w*cfg.h*3*5) - 1
+			bad.StyledCaptions = &ss
+			if _, e = AdmitCompositeStreamStyledCandidate(doc, bad); e == nil {
+				t.Fatal("caption pixel budget omitted")
+			}
+			if _, e = AdmitCompositeStreamWideCandidate(doc, o); e == nil {
+				t.Fatal("silent candidate discarded caption")
+			}
+			maxBytes := int64(0)
+			o.Progress = func(_ string, _, _ int64) {
+				var total int64
+				_ = filepath.WalkDir(jobs, func(p string, d os.DirEntry, e error) error {
+					if e != nil {
+						return e
+					}
+					if !d.IsDir() {
+						if strings.HasSuffix(p, ".rgb") {
+							t.Error("persisted raw frame reference")
+						}
+						if i, e := d.Info(); e == nil {
+							total += i.Size()
+						}
+					}
+					return nil
+				})
+				maxBytes = max(maxBytes, total)
+			}
+			start := time.Now()
+			r, proof, e := RenderCompositeStreamStyledCandidate(ctx, tools, doc, assets, o)
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer r.Close()
+			if r.Styled == nil || r.Styled.ActiveFrames != 2 || r.Styled.VisibleFrames != 2 || r.Styled.StrongChangedPixels < 64 || r.Styled.Frames != 3 || !validDigest(r.Styled.ReferenceRGBA) || !validDigest(r.Styled.DecodedRGBA) || !validDigest(proof.CaptionBaseSHA256) || proof.CaptionBaseRGBBytes != a.CaptionReferenceBytes || proof.ComparedFrames != 6 || proof.StyledComparedFrames != 6 || proof.ReferencePasses != 3 {
+				t.Fatal(r.Styled, proof)
+			}
+			c := exec.CommandContext(ctx, fp, "-v", "error", "-threads", "2", "-select_streams", "v:0", "-count_frames", "-show_entries", "stream=width,height,avg_frame_rate,time_base,nb_read_frames", "-of", "csv=p=0", r.Path)
+			b, e := c.CombinedOutput()
+			if e != nil || strings.TrimSpace(string(b)) != fmt.Sprintf("%d,%d,%d/1,1/%d,3", cfg.w, cfg.h, cfg.fps, 1000*cfg.fps) {
+				t.Fatal(e, string(b))
+			}
+			h, i, e := digestOrdinary(ctx, r.Path, o.MaxOutputBytes)
+			if e != nil || h != r.SHA256 || i.Size() != r.Bytes {
+				t.Fatal("styled candidate changed", e)
+			}
+			h, i, e = digestOrdinary(ctx, path, 20<<20)
+			if e != nil || h != hash || !sameFile(old, i) {
+				t.Fatal("styled original changed", e)
+			}
+			t.Logf("actual streamed %dx%d %dfps LUT/motion + styled captions 3 frames: active/visible 2/2 (one active black gap), strong changed px=%d, post RGB=%d bytes and active base RGB=%d bytes per pass, both full YUV and RGBA stored/presented proofs, output=%d bytes, sampled job phase bytes=%d, private reserve=%d, wall=%v", cfg.w, cfg.h, cfg.fps, r.Styled.StrongChangedPixels, proof.ReferenceRGBBytes, proof.CaptionBaseRGBBytes, r.Bytes, maxBytes, reserved, time.Since(start))
+			checkEmpty := func() {
+				entries, e := os.ReadDir(jobs)
+				if e != nil || len(entries) != 0 || reserved != 0 || reserves != releases {
+					t.Fatal("styled streaming cleanup", e, entries, reserved, reserves, releases)
+				}
+			}
+			if e = r.Cleanup(); e != nil {
+				t.Fatal(e)
+			}
+			checkEmpty()
+			if cfg.w == 1280 {
+				// A missing caption must fail the *independent RGBA* gate,
+				// even without relying on a YUV comparator to reject it.
+				silent := o
+				silent.StyledCaptions = nil
+				silent.Reserve = compositeTestOptions(jobs).Reserve
+				silent.Progress = nil
+				wrong, _, e := RenderCompositeStreamWideCandidate(ctx, tools, doc, assets, silent)
+				if e != nil {
+					t.Fatal(e)
+				}
+				defer wrong.Close()
+				ref := &streamCompositeReference{ctxSources: map[string]*timeline2.Video{id: &v}, records: assets, a: a, tools: tools, expected: proof.ReferenceSHA256, expectedBase: proof.CaptionBaseSHA256}
+				ref.expectedBase = strings.Repeat("b", 64)
+				if e = ref.produce(ctx, io.Discard); e == nil {
+					t.Fatal("changed active-base hash accepted")
+				}
+				ref.expectedBase = proof.CaptionBaseSHA256
+				var z DirectCaptionEvidence
+				if e = ref.produceStyledProof(ctx, io.Discard, wrong.Path, false, &z); e == nil {
+					t.Fatal("captionless substitute accepted")
+				}
+				if e = wrong.Cleanup(); e != nil {
+					t.Fatal(e)
+				}
+				checkEmpty()
+				// Stop during the real paint/verification phase; no
+				// staged candidate, orphan, reservation or pipe can leak.
+				stopCtx, stop := context.WithCancel(ctx)
+				defer stop()
+				o.Progress = func(phase string, _, _ int64) {
+					if phase == "verify-stream-presented" {
+						stop()
+					}
+				}
+				if x, _, e := RenderCompositeStreamStyledCandidate(stopCtx, tools, doc, assets, o); e == nil || x != nil {
+					t.Fatal("styled canceled candidate returned")
+				}
+				checkEmpty()
+			}
+		})
 	}
 }

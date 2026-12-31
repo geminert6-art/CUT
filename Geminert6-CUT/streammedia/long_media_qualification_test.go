@@ -32,8 +32,12 @@ func TestLongMediaQualification(t *testing.T) {
 	case "", "60":
 	case "300":
 		sec = 300
+	case "600":
+		sec = 600
+	case "900":
+		sec = 900
 	default:
-		t.Fatal("choose exactly 60 or 300 fixture seconds")
+		t.Fatal("choose exactly 60, 300, 600 or 900 fixture seconds")
 	}
 	cancelOnly := os.Getenv("CUT_TEST_LONG_CANCEL_ONLY") == "1"
 	if cancelOnly && sec != 60 {
@@ -74,6 +78,12 @@ func TestLongMediaQualification(t *testing.T) {
 				return nil
 			})
 			pk.disk = max(pk.disk, total)
+			// This opt-in synthetic qualification shares a thin cloud
+			// volume with other workers. Cancel before any runaway fixture
+			// or private job can consume more than the measured budget.
+			if pk.disk > 700<<20 {
+				cancel()
+			}
 			if runtime.GOOS == "linux" {
 				rss, children := longProcessTreeRSS(os.Getpid())
 				pk.rss = max(pk.rss, rss)
@@ -91,6 +101,9 @@ func TestLongMediaQualification(t *testing.T) {
 		close(stop)
 		pk := <-summary
 		t.Logf("sampled logical fixture+job peak %d bytes; sampled test-tree RSS %d bytes, max %d descendants observed (Linux, includes shared pages)", pk.disk, pk.rss, pk.children)
+		if pk.disk > 700<<20 {
+			t.Errorf("sampled logical qualification disk cap exceeded: %d", pk.disk)
+		}
 	}()
 	run := func(exe string, args ...string) []byte {
 		t.Helper()
@@ -133,15 +146,21 @@ func TestLongMediaQualification(t *testing.T) {
 		{ID: recID(20), Kind: "audio", Name: "Calibration tones", Enabled: true, Clips: []timeline2.Clip{{ID: recID(21), AssetID: recID(2), At: zero, Start: zero, End: duration, Speed: one, Enabled: true, Audio: &timeline2.AudioEdit{RateMode: "none", FadeIn: zero, FadeOut: zero}}}}}, Transitions: []timeline2.Transition{}}
 	var reserved int64
 	releases := 0
-	opts := DirectAVOptions{DirectOptions: DirectOptions{JobRoot: jobs, MaxAssetBytes: 96 << 20, MaxSpoolBytes: 64 << 20, MaxOutputBytes: 64 << 20, MaxFrames: nFrames, MaxClips: 2, MaxDecodedFrames: 11 * nFrames,
+	opts := DirectAVOptions{DirectOptions: DirectOptions{JobRoot: jobs, MaxAssetBytes: max(96<<20, nSamples*4+(1<<20)), MaxSpoolBytes: 64 << 20, MaxOutputBytes: 64 << 20, MaxFrames: nFrames, MaxClips: 2, MaxDecodedFrames: 11 * nFrames,
 		Reserve: func(_ context.Context, path string, n int64) (func(), error) {
-			if path != jobs || reserved != 0 || n > 512<<20 {
+			if path != jobs || reserved != 0 || n > 700<<20 {
 				return nil, fmt.Errorf("reservation outside private test job budget")
 			}
 			reserved = n
 			return func() { reserved = 0; releases++ }, nil
 		}, OnOrphan: func(*DirectResult) { t.Error("orphan private job") }},
 		MaxPCMSpoolBytes: 2 * nSamples * 4, MaxPCMDecodeSamples: 7 * nSamples, MuxReserveBytes: MinAVMuxReserve}
+	if sec > 300 {
+		if _, e := AdmitDirectAV(doc, opts); e == nil {
+			t.Fatal("legacy zero limit was silently raised")
+		}
+		opts.MaxPresentationSamples = nSamples
+	}
 	adm, e := AdmitDirectAV(doc, opts)
 	if e != nil {
 		t.Fatal(e)
@@ -154,6 +173,15 @@ func TestLongMediaQualification(t *testing.T) {
 		}
 	}
 	o := opts
+	o.MaxPresentationSamples = nSamples - 1
+	reject(o)
+	o = opts
+	o.MaxPresentationSamples = -1
+	reject(o)
+	o = opts
+	o.MaxPresentationSamples = timeline2.MaxSamples + 1
+	reject(o)
+	o = opts
 	o.MaxPCMSpoolBytes = adm.PCMSpoolBytes - 1
 	reject(o)
 	o = opts
@@ -363,4 +391,96 @@ func longProcessTreeRSS(root int) (uint64, int) {
 		queue = append(queue, children[pid]...)
 	}
 	return rss, max(0, len(seen)-1)
+}
+
+// TestFourHourDirectAVArithmeticAdmission uses metadata only. The caller must
+// still supply actual verified originals, adequate private disk and exact
+// decoder proofs to render. This intentionally reserves no disk or media.
+func TestFourHourDirectAVArithmeticAdmission(t *testing.T) {
+	fps := int64(240)
+	sec := timeline2.MaxDurationSeconds
+	frames := timeline2.MaxFrames
+	samples := timeline2.MaxSamples
+	zero := timeline2.Time{Numerator: 0, Denominator: 1}
+	one := timeline2.Time{Numerator: 1, Denominator: 1}
+	duration := timeline2.Time{Numerator: sec, Denominator: 1}
+	rate := timeline2.Time{Numerator: fps, Denominator: 1}
+	v := timeline2.Video{Stream: 0, Codec: "h264", Width: 3840, Height: 2160, Rotation: 0, Color: "bt709", BitDepth: 8, PixelAspect: one, TimeBase: timeline2.Time{Numerator: 1, Denominator: fps * 1000}, DurationTicks: frames * 1000, FrameCount: frames, Timing: "cfr", FrameRate: &rate}
+	audio := timeline2.Audio{Stream: 0, Codec: "pcm_s16le", Channels: 2, SampleRate: 48000, StartOffset: zero, DurationSamples: samples}
+	doc := timeline2.Document{SchemaMajor: 2, Profile: timeline2.Profile, Output: timeline2.Output{Width: 3840, Height: 2160, FrameRate: rate, SampleRate: 48000, Color: "bt709", BitDepth: 8}, Duration: duration, Sources: []timeline2.Source{{AssetID: recID(1), Video: &v}, {AssetID: recID(2), Audio: &audio}}, Tracks: []timeline2.Track{
+		{ID: recID(10), Kind: "video", Name: "Hypothetical four-hour video", Enabled: true, Clips: []timeline2.Clip{{ID: recID(11), AssetID: recID(1), At: zero, Start: zero, End: duration, Speed: one, Enabled: true, Video: &timeline2.VideoEdit{Fit: "contain", OpacityPermille: 1000}}}},
+		{ID: recID(20), Kind: "audio", Name: "Hypothetical four-hour stereo", Enabled: true, Clips: []timeline2.Clip{{ID: recID(21), AssetID: recID(2), At: zero, Start: zero, End: duration, Speed: one, Enabled: true, Audio: &timeline2.AudioEdit{RateMode: "none", FadeIn: zero, FadeOut: zero}}}}}, Transitions: []timeline2.Transition{}}
+	o := DirectAVOptions{DirectOptions: DirectOptions{MaxAssetBytes: 64 << 30, MaxSpoolBytes: 64 << 30, MaxOutputBytes: 64 << 30, MaxFrames: frames, MaxClips: 2, MaxDecodedFrames: frames * 11}, MaxPCMSpoolBytes: 2 * samples * 4, MaxPCMDecodeSamples: 7 * samples, MuxReserveBytes: MinAVMuxReserve, MaxPresentationSamples: samples}
+	a, e := AdmitDirectAV(doc, o)
+	if e != nil {
+		t.Fatal(e)
+	}
+	pad := (1024 - samples%1024) % 1024
+	if a.Composite || a.Plan.Frames != 3456000 || a.Plan.Samples != 691200000 || a.PCMSpoolBytes != 5529600000 || a.PCMDecodeSamples != 6*samples+2*pad+1024 || a.VideoDecodeFrames != 38016000 || a.ReserveBytes != (3*int64(64)<<30)+2*samples*4+MinAVMuxReserve {
+		t.Fatal("four-hour budget arithmetic differs", a)
+	}
+	reject := func(x DirectAVOptions) {
+		t.Helper()
+		if _, e := AdmitDirectAV(doc, x); e == nil {
+			t.Fatal("unsafe four-hour admission")
+		}
+	}
+	x := o
+	x.MaxPresentationSamples = 0
+	reject(x)
+	x = o
+	x.MaxPresentationSamples = samples - 1
+	reject(x)
+	x = o
+	x.MaxPresentationSamples = samples + 1
+	reject(x)
+	x = o
+	x.MaxPresentationSamples = -1
+	reject(x)
+	x = o
+	x.MaxPCMSpoolBytes = a.PCMSpoolBytes - 1
+	reject(x)
+	x = o
+	x.MaxPCMDecodeSamples = a.PCMDecodeSamples - 1
+	reject(x)
+	x = o
+	x.MaxDecodedFrames = a.VideoDecodeFrames - 1
+	reject(x)
+	x = o
+	x.MaxFrames = frames - 1
+	reject(x)
+	x = o
+	x.MaxPCMSpoolBytes = 512 << 20
+	reject(x)
+	// Both terms separately fit int64 but their combined reservation
+	// must be rejected before any real storage callback.
+	x = o
+	x.MaxSpoolBytes = 1 << 62
+	x.MaxOutputBytes = 1 << 62
+	reject(x)
+	t.Logf("ARITHMETIC ONLY: 4h 4K240, %d editorial frames, %d audio samples, %d PCM bytes, %d frame-work, %d hypothetical reserved bytes, legacy default rejects", a.Plan.Frames, a.Plan.Samples, a.PCMSpoolBytes, a.VideoDecodeFrames, a.ReserveBytes)
+	// Exact legacy boundary: trimmed presentation is 300 seconds even if
+	// the immutable catalog's originals are four hours long. One more
+	// output frame is refused, and only explicit authorization can admit it.
+	legacy := o
+	legacy.MaxPresentationSamples = 0
+	doc.Duration = timeline2.Time{Numerator: 300, Denominator: 1}
+	for i := range doc.Tracks {
+		doc.Tracks[i].Clips[0].End = doc.Duration
+	}
+	l, e := AdmitDirectAV(doc, legacy)
+	if e != nil || l.Plan.Samples != MaxDirectAVSamples {
+		t.Fatal("legacy 300s boundary differs", e)
+	}
+	doc.Duration = timeline2.Time{Numerator: 300*fps + 1, Denominator: fps}
+	for i := range doc.Tracks {
+		doc.Tracks[i].Clips[0].End = doc.Duration
+	}
+	if _, e = AdmitDirectAV(doc, legacy); e == nil {
+		t.Fatal("legacy accepted one extra frame")
+	}
+	legacy.MaxPresentationSamples = MaxDirectAVSamples + 48000/fps
+	if l, e = AdmitDirectAV(doc, legacy); e != nil || l.Plan.Samples != MaxDirectAVSamples+48000/fps {
+		t.Fatal("exact explicit extension differs", e)
+	}
 }

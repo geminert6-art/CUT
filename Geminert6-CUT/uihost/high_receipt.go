@@ -35,11 +35,12 @@ type highReceipt struct {
 	Normalized *highNormalized          `json:"normalized,omitempty"`
 }
 type highRecord struct {
-	Receipt        highReceipt
-	Dir            string
-	Info           os.FileInfo
-	Proxy          *highProxyRecord
-	NormalizedInfo os.FileInfo
+	Receipt         highReceipt
+	Dir             string
+	Info            os.FileInfo
+	Proxy           *highProxyRecord
+	NormalizedInfo  os.FileInfo
+	nativeAvailable func() bool
 }
 type highSourceView struct {
 	AssetID      string         `json:"assetId"`
@@ -101,6 +102,9 @@ func (a *highRecord) available(s timeline2.Source) bool {
 	if a == nil || !reflect.DeepEqual(s, a.Receipt.Source) {
 		return false
 	}
+	if a.nativeAvailable != nil {
+		return a.nativeAvailable()
+	}
 	i, e := os.Lstat(filepath.Join(a.Dir, "original.mp4"))
 	if e != nil || !highIdentity(a.Info, i) {
 		return false
@@ -111,6 +115,27 @@ func (a *highRecord) available(s timeline2.Source) bool {
 	}
 	return true
 }
+
+// Shared strict semantic receipt decoding. Platform handles provide the
+// bounded bytes, followed by independent original file verification.
+func decodeHighReceipt(b []byte, src timeline2.Source) (highReceipt, error) {
+	var r highReceipt
+	if e := strictStruct(b, &r); e != nil {
+		return highReceipt{}, e
+	}
+	raw, e := json.Marshal(r)
+	if e != nil || !bytes.Equal(raw, b) || r.Format != highReceiptFormat || label(r.Label) != r.Label || r.Bytes < 1 || r.Bytes > highMaxAsset || !hexDigest.MatchString(r.SHA256) || !reflect.DeepEqual(src, r.Source) {
+		return highReceipt{}, errors.New("asset receipt mismatch")
+	}
+	if src.Audio != nil {
+		if src.Video != nil || r.PCM == nil || r.PCM.Samples != src.Audio.DurationSamples || r.PCM.Bytes != r.PCM.Samples*4 || !hexDigest.MatchString(r.PCM.SHA256) {
+			return highReceipt{}, errors.New("PCM receipt mismatch")
+		}
+	} else if r.PCM != nil {
+		return highReceipt{}, errors.New("unexpected PCM receipt")
+	}
+	return r, nil
+}
 func loadHighRecord(ctx context.Context, dir string, src timeline2.Source) (*highRecord, error) {
 	if !assetID.MatchString(src.AssetID) || ordinaryDir(dir) != nil {
 		return nil, errors.New("Invalid asset directory")
@@ -119,20 +144,9 @@ func loadHighRecord(ctx context.Context, dir string, src timeline2.Source) (*hig
 	if e != nil {
 		return nil, e
 	}
-	var r highReceipt
-	if e = strictStruct(b, &r); e != nil {
+	r, e := decodeHighReceipt(b, src)
+	if e != nil {
 		return nil, e
-	}
-	raw, e := json.Marshal(r)
-	if e != nil || !bytes.Equal(raw, b) || r.Format != highReceiptFormat || label(r.Label) != r.Label || r.Bytes < 1 || r.Bytes > highMaxAsset || !hexDigest.MatchString(r.SHA256) || !reflect.DeepEqual(src, r.Source) {
-		return nil, errors.New("asset receipt mismatch")
-	}
-	if src.Audio != nil {
-		if src.Video != nil || r.PCM == nil || r.PCM.Samples != src.Audio.DurationSamples || r.PCM.Bytes != r.PCM.Samples*4 || !hexDigest.MatchString(r.PCM.SHA256) {
-			return nil, errors.New("PCM receipt mismatch")
-		}
-	} else if r.PCM != nil {
-		return nil, errors.New("unexpected PCM receipt")
 	}
 	sha, i, e := highHash(ctx, filepath.Join(dir, "original.mp4"), highMaxAsset)
 	if e != nil || sha != r.SHA256 || i.Size() != r.Bytes {

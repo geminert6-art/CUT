@@ -1,0 +1,40 @@
+package main
+
+import (
+	"context"
+	"io"
+	"os"
+
+	"github.com/geminert6-art/cut/timeline2"
+)
+
+// Optional internal native storage capability. The ordinary production
+// constructor does not enable it on Windows; there is no CLI flag or
+// environment variable to request it.
+type nativeHighCollection interface {
+	Check() error
+	Close()
+	ProjectIDs(limit int) ([]string, error)
+	Project(id string) (nativeHighProject, error)
+	CreateProject(id string, metadata []byte) (nativeHighProject, error)
+}
+
+type nativeHighProject interface {
+	Check() error
+	ReadMeta() ([]byte, error)
+	LoadRecord(context.Context, timeline2.Source) (*highRecord, error)
+	Usage() (int64, error)
+	BeginImport(asset string, total int64) (nativeHighUpload, highUploadWriter, error)
+}
+
+type highUploadWriter interface {
+	io.Writer
+	Sync() error
+	Close() error
+}
+
+type nativeHighUpload interface {
+	SealOriginal(context.Context) (digest string, info os.FileInfo, locked *os.File, path string, err error)
+	Commit(context.Context, []byte) error
+	Abort() error
+}
