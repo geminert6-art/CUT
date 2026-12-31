@@ -51,7 +51,9 @@ func (j *highImport) view() highImportView {
 func (j *highImport) busy() bool {
 	return j != nil && (j.State == "uploading" || j.State == "verifying")
 }
-func (h *highWorkspace) highBusy() bool { return h.importJob.busy() || h.renderJob.busy() }
+func (h *highWorkspace) highBusy() bool {
+	return h.importJob.busy() || h.renderJob.busy() || h.previewCancel != nil
+}
 func highUsage(p *highProject) (int64, error) {
 	entries, e := os.ReadDir(filepath.Join(p.Dir, "assets"))
 	if e != nil || len(entries) > 2*timeline2.MaxSources {

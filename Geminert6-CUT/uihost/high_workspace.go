@@ -40,6 +40,7 @@ type highWorkspace struct {
 	identity       os.FileInfo
 	active         *highProject
 	closing        bool
+	previewCancel  context.CancelFunc
 	tools          mediaTools
 	importJob      *highImport
 	importRequests map[string]*highImport
@@ -114,6 +115,9 @@ func (h *highWorkspace) check() error {
 func (h *highWorkspace) close() {
 	h.mu.Lock()
 	h.closing = true
+	if h.previewCancel != nil {
+		h.previewCancel()
+	}
 	if j := h.importJob; j.busy() {
 		if j.State == "uploading" {
 			h.finishImport(j, "cancelled", "")
@@ -308,6 +312,8 @@ func (h *highWorkspace) current() (highState, error) {
 	}
 	caps["staticVideoEditing"] = !h.highBusy()
 	caps["lutEditing"] = !h.highBusy()
+	caps["beatMarkers"] = !h.highBusy() && h.tools.FFmpeg != "" && h.tools.FFprobe != ""
+	caps["programPreview"] = !h.highBusy() && h.tools.FFmpeg != "" && h.tools.FFprobe != "" && p.Frames > 0
 	caps["audioMixEditing"] = !h.highBusy()
 	caps["import"] = !h.highBusy() && h.tools.FFmpeg != "" && h.tools.FFprobe != ""
 	caps["newProject"] = !h.highBusy()
@@ -373,6 +379,14 @@ func (h *highWorkspace) respond(w http.ResponseWriter) {
 	jsonBody(w, 200, s)
 }
 func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/api/high/beat-markers" {
+		h.beatMarkers(w, r)
+		return
+	}
+	if r.URL.Path == "/api/high/program-frame" {
+		h.programFrame(w, r)
+		return
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if e := h.check(); e != nil {

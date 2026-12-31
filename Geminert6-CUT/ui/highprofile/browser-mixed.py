@@ -1,6 +1,6 @@
 from playwright.sync_api import sync_playwright,expect
 import sys,pathlib,json,hashlib
-enhanced='--motion-spatial' in sys.argv;lutpath=sys.argv[sys.argv.index('--lut')+1] if '--lut' in sys.argv else None;root=pathlib.Path(sys.argv[1]);url=json.loads((root/'ready').read_text())['url'];video,mp3,wav=sys.argv[3:6]
+enhanced='--motion-spatial' in sys.argv;preview='--preview' in sys.argv;lutpath=sys.argv[sys.argv.index('--lut')+1] if '--lut' in sys.argv else None;root=pathlib.Path(sys.argv[1]);url=json.loads((root/'ready').read_text())['url'];video,mp3,wav=sys.argv[3:6]
 with sync_playwright() as p:
  b=p.chromium.launch(executable_path=sys.argv[2],args=['--no-sandbox'])
  page=b.new_page(viewport={'width':1366,'height':900},accept_downloads=True);errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
@@ -20,6 +20,8 @@ with sync_playwright() as p:
    page.get_by_role('button',name='Video effects',exact=True).click();page.locator('#hp-dialog-scale').fill('80');page.locator('#hp-dialog-saturation').fill('85');page.get_by_role('button',name='Apply effects',exact=True).click();expect(page.locator('#hp-dialog')).not_to_be_visible()
    if enhanced:
     page.get_by_role('button',name='Motion presets',exact=True).click();page.locator('#hp-dialog-preset').select_option('zoom');page.get_by_role('button',name='Apply motion',exact=True).click();expect(page.locator('#hp-dialog')).not_to_be_visible()
+   if preview:
+    page.get_by_role('button',name='Speed ramp',exact=True).click();page.locator('#hp-dialog-preset').select_option('accelerate');page.get_by_role('button',name='Apply speed ramp',exact=True).click();expect(page.locator('#hp-dialog')).not_to_be_visible()
    if lutpath:
     page.get_by_role('button',name='Import color LUT',exact=True).click();page.locator('#hp-dialog-file').set_input_files(lutpath);page.locator('#hp-dialog-intensity').fill('75');page.get_by_role('button',name='Import and apply LUT',exact=True).click();expect(page.locator('#hp-dialog')).not_to_be_visible()
     page.get_by_role('button',name='LUT intensity',exact=True).click();page.locator('#hp-dialog-intensity').fill('50');page.get_by_role('button',name='Apply intensity',exact=True).click();expect(page.locator('#hp-dialog')).not_to_be_visible()
@@ -29,6 +31,16 @@ with sync_playwright() as p:
     page.get_by_role('button',name='Spatial audio',exact=True).click();page.locator('#hp-dialog-mode').select_option('move');page.locator('#hp-dialog-Startaz').fill('-90');page.locator('#hp-dialog-Endaz').fill('90');page.locator('#hp-dialog-Enddistance').fill('2');page.get_by_role('button',name='Apply spatial audio',exact=True).click();expect(page.locator('#hp-dialog')).not_to_be_visible()
  page.locator('#hp-captions').click();dialog=page.locator('#hp-caption-dialog');expect(dialog).to_be_visible()
  dialog.get_by_role('button',name='Add cue',exact=True).click();dialog.get_by_label('Caption text').fill('MIXED EDIT');dialog.get_by_label('Start (seconds)',exact=True).fill('1/30');dialog.get_by_label('End (seconds)',exact=True).fill('1/6');dialog.get_by_role('button',name='Apply caption',exact=True).click();expect(dialog.locator('.hp-caption-cue')).to_have_count(1,timeout=10000);dialog.get_by_role('button',name='Close',exact=True).click()
+ if preview:
+  page.locator('#hp-frame').fill('3');page.locator('#hp-go').click()
+  with page.expect_response(lambda r:r.url.endswith('/api/high/program-frame'),timeout=60000) as pr:page.locator('#hp-program').click()
+  response=pr.value;assert response.ok,response.status
+  image=page.locator('#hp-program-image');expect(image).to_be_visible(timeout=15000)
+  assert image.evaluate('(e)=>e.complete&&e.naturalWidth===960&&e.naturalHeight===540'),image.evaluate('(e)=>({w:e.naturalWidth,h:e.naturalHeight})')
+  assert hashlib.sha256(response.body()).hexdigest()==response.headers['x-cut-frame-sha256'] and response.headers['x-cut-frame']=='3'
+  page.screenshot(path=str(root/'program-preview.png'),full_page=True)
+  page.locator('#hp-frame').fill('4');page.locator('#hp-go').click();expect(image).not_to_be_visible()
+  page.locator('#hp-source-mode').click()
  expect(page.locator('#hp-export')).to_be_enabled(timeout=10000);page.locator('#hp-export').click();expect(page.locator('#hp-download')).to_be_visible(timeout=90000)
  r=page.request.get(url.split('/?')[0]+'/api/high/jobs/current');assert r.ok;receipt=r.json()['export']
  assert receipt['renderProfile']=='static-composite' and receipt['audio'] and receipt['frames']==6 and receipt['presentedSamples']==9600,receipt
