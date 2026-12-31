@@ -356,13 +356,7 @@ func (t mediaTools) prepare(ctx context.Context, stage, id, name string) (receip
 	if e != nil {
 		return receipt{}, e
 	}
-	f, e := os.Open(preview)
-	if e != nil {
-		return receipt{}, e
-	}
-	e = f.Sync()
-	f.Close()
-	if e != nil {
+	if e = flushVerifiedStagedFile(preview, maxPreview, j); e != nil {
 		return receipt{}, e
 	}
 	before, after, e := hashFile(original, maxUpload)

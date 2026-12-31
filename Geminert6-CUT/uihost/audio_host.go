@@ -73,13 +73,7 @@ func (t mediaTools) prepareAudio(ctx context.Context, stage, id, name string) (r
 	if e = os.Link(original, preview); e != nil {
 		return receipt{}, e
 	}
-	f, e := os.Open(preview)
-	if e != nil {
-		return receipt{}, e
-	}
-	e = f.Sync()
-	f.Close()
-	if e != nil {
+	if e = flushVerifiedStagedFile(preview, maxPreview, i); e != nil {
 		return receipt{}, e
 	}
 	now, j, e := hashFile(preview, maxPreview)
