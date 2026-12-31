@@ -93,14 +93,26 @@ final class HighProfileVideoRenderer {
      * decoded plane/timestamp. Failure means the source is not admitted. */
     static void proveAuthorizedSource(Context context, File source, ProposedSource p,
                                       String decoderName, AtomicBoolean stop) throws Exception {
+        proveSource(context,source,p,decoderName,stop,HighProfileCodecs.Lane.HARDWARE_ONLY);
+    }
+
+    static void proveSoftwareOnlySourceForQualification(Context context, File source, ProposedSource p,
+            String decoderName, AtomicBoolean stop) throws Exception {
+        if (p==null || !HighProfileCodecs.supportedSoftwareProfile(p.width,p.height,p.rate)
+                || p.frames<1 || p.frames>96) throw bad("unqualified software-only source");
+        proveSource(context,source,p,decoderName,stop,HighProfileCodecs.Lane.SOFTWARE_ONLY_EMULATOR);
+    }
+
+    private static void proveSource(Context context, File source, ProposedSource p,
+            String decoderName, AtomicBoolean stop, HighProfileCodecs.Lane lane) throws Exception {
         if (p==null) throw bad("missing proposed source");
         validateRange(p.rate,p.frames,0,p.frames,1);
         File root=context.getNoBackupFilesDir().getCanonicalFile();
-        choose(p.width,p.height,p.rate,false,0,decoderName);
+        choose(p.width,p.height,p.rate,false,0,decoderName,lane);
         Budget b=new Budget(context,stop,root,1,1);
         b.guard(true);
         try (OwnedFd file=OwnedFd.open(root,source,false)) {
-            decode(file,p.width,p.height,p.rate,p.frames,decoderName,b,(ordinal,image)->{});
+            decode(file,p.width,p.height,p.rate,p.frames,decoderName,b,lane,(ordinal,image)->{});
             file.unchanged();
         }
         b.guard(true);
@@ -110,14 +122,30 @@ final class HighProfileVideoRenderer {
     static File render(Context context, File source, int w, int h, HighProfileClock.Rate rate,
                        long frames, long first, long end, int bitrate, long byteLimit,
                        String decoderName, String encoderName, AtomicBoolean cancelled) throws Exception {
+        return renderLane(context,source,w,h,rate,frames,first,end,bitrate,byteLimit,decoderName,encoderName,cancelled,
+                HighProfileCodecs.Lane.HARDWARE_ONLY);
+    }
+
+    static File renderSoftwareOnlyForQualification(Context context, File source, int w, int h, HighProfileClock.Rate rate,
+            long frames, long first, long end, int bitrate, long byteLimit,
+            String decoderName, String encoderName, AtomicBoolean cancelled) throws Exception {
+        if (!HighProfileCodecs.supportedSoftwareProfile(w,h,rate) || frames<1 || frames>96
+                || byteLimit<1 || byteLimit>(96L<<20)) throw bad("unqualified software-only render");
+        return renderLane(context,source,w,h,rate,frames,first,end,bitrate,byteLimit,decoderName,encoderName,cancelled,
+                HighProfileCodecs.Lane.SOFTWARE_ONLY_EMULATOR);
+    }
+
+    private static File renderLane(Context context, File source, int w, int h, HighProfileClock.Rate rate,
+            long frames, long first, long end, int bitrate, long byteLimit,
+            String decoderName, String encoderName, AtomicBoolean cancelled, HighProfileCodecs.Lane lane) throws Exception {
         HighProfileCodecs.validateRequest(w, h, rate, true, bitrate);
         validateRange(rate, frames, first, end, byteLimit);
         check(cancelled);
         if (Build.VERSION.SDK_INT < 29 || context == null) throw bad("unsupported platform");
         File privateRoot = context.getNoBackupFilesDir().getCanonicalFile();
         if (!privateRoot.isDirectory()) throw bad("private workspace unavailable");
-        choose(w, h, rate, false, 0, decoderName);
-        choose(w, h, rate, true, bitrate, encoderName);
+        choose(w, h, rate, false, 0, decoderName,lane);
+        choose(w, h, rate, true, bitrate, encoderName,lane);
 
         long selected = end - first;
         Budget budget = new Budget(context, cancelled, privateRoot, selected, byteLimit);
@@ -145,8 +173,8 @@ final class HighProfileVideoRenderer {
             byte[] actual = new byte[HighProfilePlanes.SIGNATURE_BYTES];
             try (OwnedFd out = OwnedFd.open(privateRoot, output, true);
                  RandomAccessFile signatures = new RandomAccessFile(evidence, "rw")) {
-                try (Encoder enc = new Encoder(out.fd, w, h, rate, selected, bitrate, byteLimit, encoderName, budget)) {
-                    decode(original, w, h, rate, frames, decoderName, budget, (ordinal, image) -> {
+                try (Encoder enc = new Encoder(out.fd, w, h, rate, selected, bitrate, byteLimit, encoderName, budget,lane)) {
+                    decode(original, w, h, rate, frames, decoderName, budget,lane, (ordinal, image) -> {
                         if (ordinal < first || ordinal >= end) return;
                         imagePixels(image, w, h, packed, false);
                         HighProfilePlanes.signature(packed, w, h, expected);
@@ -165,7 +193,7 @@ final class HighProfileVideoRenderer {
             // Open the staged output as a new descriptor and configure a new hardware decoder.
             try (OwnedFd finished = OwnedFd.open(privateRoot, output, false);
                  RandomAccessFile signatures = new RandomAccessFile(evidence, "r")) {
-                decode(finished, w, h, rate, selected, decoderName, budget, (ordinal, image) -> {
+                decode(finished, w, h, rate, selected, decoderName, budget,lane, (ordinal, image) -> {
                     imagePixels(image, w, h, packed, false);
                     HighProfilePlanes.signature(packed, w, h, actual);
                     signatures.readFully(expected);
@@ -266,11 +294,13 @@ final class HighProfileVideoRenderer {
     }
 
     private static HighProfileCodecs.Candidate choose(int w, int h, HighProfileClock.Rate rate, boolean encoder,
-                                                        int bitrate, String name) throws IOException {
-        if (name == null || name.isEmpty()) throw bad("explicit named hardware codec required");
-        for (HighProfileCodecs.Candidate c : HighProfileCodecs.candidates(w, h, rate, encoder, bitrate, false))
-            if (name.equals(c.name)) return c;
-        throw bad("requested named hardware codec does not admit this profile");
+                                                        int bitrate, String name, HighProfileCodecs.Lane lane) throws IOException {
+        if (name == null || name.isEmpty() || lane == null) throw bad("explicit named codec required");
+        java.util.List<HighProfileCodecs.Candidate> choices = lane == HighProfileCodecs.Lane.HARDWARE_ONLY
+                ? HighProfileCodecs.candidates(w,h,rate,encoder,bitrate,false)
+                : HighProfileCodecs.softwareOnlyCandidates(w,h,rate,encoder,bitrate);
+        for (HighProfileCodecs.Candidate c : choices) if (name.equals(c.name)) return c;
+        throw bad("requested named codec does not admit this profile on selected lane");
     }
 
     private static MediaExtractor open(OwnedFd file) throws IOException {
@@ -318,7 +348,7 @@ final class HighProfileVideoRenderer {
     private interface FrameConsumer { void frame(long ordinal, Image image) throws Exception; }
 
     private static void decode(OwnedFd file, int w, int h, HighProfileClock.Rate rate, long frames,
-                               String decoderName, Budget budget, FrameConsumer consumer) throws Exception {
+                               String decoderName, Budget budget, HighProfileCodecs.Lane lane, FrameConsumer consumer) throws Exception {
         MediaExtractor ex = open(file);
         MediaCodec codec = null;
         boolean started = false;
@@ -326,7 +356,8 @@ final class HighProfileVideoRenderer {
             MediaFormat f = track(ex, w, h, rate, frames);
             f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
             codec = MediaCodec.createByCodecName(decoderName);
-            if (!decoderName.equals(codec.getName()) || !codec.getCodecInfo().getCapabilitiesForType(HighProfileCodecs.MIME)
+            if (!decoderName.equals(codec.getName()) || !HighProfileCodecs.matchesIdentity(codec.getCodecInfo(), false, lane)
+                    || !codec.getCodecInfo().getCapabilitiesForType(HighProfileCodecs.MIME)
                     .isFormatSupported(f)) throw bad("selected decoder cannot configure this actual source");
             ex.selectTrack(0);
             codec.configure(f, null, null, 0);
@@ -417,7 +448,7 @@ final class HighProfileVideoRenderer {
         int track = -1;
         long submitted, emitted, bytes;
         Encoder(FileDescriptor out, int w, int h, HighProfileClock.Rate rate, long frames, int bitrate,
-                long limit, String name, Budget budget) throws Exception {
+                long limit, String name, Budget budget, HighProfileCodecs.Lane lane) throws Exception {
             this.w = w; this.h = h; this.rate = rate; this.frames = frames; this.limit = limit;
             this.budget = budget; this.proof = new HighProfileClock.FrameProof(rate, frames);
             MediaFormat f = MediaFormat.createVideoFormat(HighProfileCodecs.MIME, w, h);
@@ -431,7 +462,8 @@ final class HighProfileVideoRenderer {
             f.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED);
             try {
                 codec = MediaCodec.createByCodecName(name);
-                if (!name.equals(codec.getName()) || !codec.getCodecInfo().getCapabilitiesForType(HighProfileCodecs.MIME)
+                if (!name.equals(codec.getName()) || !HighProfileCodecs.matchesIdentity(codec.getCodecInfo(), true, lane)
+                        || !codec.getCodecInfo().getCapabilitiesForType(HighProfileCodecs.MIME)
                         .isFormatSupported(f)) throw bad("named encoder cannot configure");
                 codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE);
                 codec.start();

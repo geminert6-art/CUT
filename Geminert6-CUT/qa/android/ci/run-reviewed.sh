@@ -24,6 +24,7 @@ MODE="${CUT_QA_MODE:-r0}"
 case "$MODE" in
   r0) AGGREGATE=aggregate.py; export CUT_ANDROID_HIGH_FIXTURES=0 ;;
   high-profile) AGGREGATE=aggregate_high.py; export CUT_ANDROID_HIGH_FIXTURES=1 ;;
+  software-only) AGGREGATE=aggregate_software.py; export CUT_ANDROID_HIGH_FIXTURES=0 ;;
   *) fail 'Unrecognized fixed Android QA mode.' ;;
 esac
 export CUT_QA_MODE="$MODE"
@@ -145,7 +146,7 @@ for module in "$CUT/platform/android/bridge" "$CUT/bundle" "$SUITE"; do
   (cd "$module" && private_step 'Go module checksum verification' "$W/module.log" go mod verify)
 done
 private_step 'MediaContract/Go bridge host tests' "$W/host-tests.log" bash "$CUT/platform/android/tests/run-host.sh"
-if [[ "$MODE" == high-profile ]];then
+if [[ "$MODE" == high-profile || "$MODE" == software-only ]];then
   # The archived build tree deliberately has no .github directory. Read
   # only these two exact reviewed workflow blobs from the checked commit
   # into a separate private folder; the static test must still compare
@@ -158,7 +159,11 @@ if [[ "$MODE" == high-profile ]];then
     fi
     [[ -s "$WORKFLOW_REVIEW/.github/workflows/$workflow" ]] || fail 'Reviewed Android workflow source empty.'
   done
-  private_step 'High-profile evidence parser unit tests' "$W/high-parser.log" env CUT_QA_WORKFLOW_SOURCE_ROOT="$WORKFLOW_REVIEW" python3 "$CUT/qa/android/test_high_profile.py"
+  if [[ "$MODE" == high-profile ]];then
+    private_step 'High-profile evidence parser unit tests' "$W/high-parser.log" env CUT_QA_WORKFLOW_SOURCE_ROOT="$WORKFLOW_REVIEW" python3 "$CUT/qa/android/test_high_profile.py"
+  else
+    private_step 'Software-only evidence parser unit tests' "$W/software-parser.log" env CUT_QA_WORKFLOW_SOURCE_ROOT="$WORKFLOW_REVIEW" python3 "$CUT/qa/android/test_software_profile.py"
+  fi
   private_step 'High-profile host-only clock and buffer checks' "$W/high-host.log" bash "$CUT/platform/android/tests/run-high-profile-host.sh"
 fi
 export CUT_ANDROID_WITH_TESTS=1 CUT_ANDROID_OUT="$W/build" CUT_ANDROID_TARGETS=android/arm64,android/amd64

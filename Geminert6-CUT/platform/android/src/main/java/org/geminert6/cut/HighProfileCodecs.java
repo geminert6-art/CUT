@@ -23,6 +23,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class HighProfileCodecs {
     static final String MIME = "video/avc";
 
+    enum Lane { HARDWARE_ONLY, SOFTWARE_ONLY_EMULATOR }
+
     static final class Candidate {
         final String name;
         final int color;
@@ -43,6 +45,32 @@ final class HighProfileCodecs {
         return wantEncoder == encoder && !alias && hardware && !software;
     }
 
+    static boolean usableSoftwareIdentity(String name, boolean wantEncoder, boolean encoder, boolean alias,
+                                          boolean hardware, boolean software) {
+        boolean named = wantEncoder
+                ? "c2.android.avc.encoder".equals(name) || "OMX.google.h264.encoder".equals(name)
+                : "c2.android.avc.decoder".equals(name) || "OMX.google.h264.decoder".equals(name);
+        return named && wantEncoder == encoder && !alias && !hardware && software;
+    }
+
+    static boolean supportedSoftwareProfile(int w, int h, HighProfileClock.Rate rate) {
+        return w == 1280 && h == 720 && rate != null && rate.num == 30 && rate.den == 1;
+    }
+
+    private static void requireSoftwareGuest(int w, int h, HighProfileClock.Rate rate) throws IOException {
+        if (!supportedSoftwareProfile(w, h, rate) || Build.VERSION.SDK_INT != 34
+                || Build.SUPPORTED_ABIS.length == 0 || !"x86_64".equals(Build.SUPPORTED_ABIS[0])
+                || !("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE)))
+            throw new IOException("Software-only qualification requires the reviewed API34 x86_64 emulator and 720p30 profile.");
+    }
+
+    static boolean matchesIdentity(MediaCodecInfo codec, boolean encoder, Lane lane) {
+        if (codec == null || lane == null) return false;
+        return lane == Lane.HARDWARE_ONLY
+                ? usableIdentity(encoder, codec.isEncoder(), codec.isAlias(), codec.isHardwareAccelerated(), codec.isSoftwareOnly())
+                : usableSoftwareIdentity(codec.getName(), encoder, codec.isEncoder(), codec.isAlias(), codec.isHardwareAccelerated(), codec.isSoftwareOnly());
+    }
+
     private static boolean contains(int[] values, int target) {
         if (values != null) for (int value : values) if (value == target) return true;
         return false;
@@ -50,8 +78,22 @@ final class HighProfileCodecs {
 
     static List<Candidate> candidates(int w, int h, HighProfileClock.Rate rate,
                                       boolean encoder, int bitrate, boolean surface) throws IOException {
+        return candidates(w, h, rate, encoder, bitrate, surface, Lane.HARDWARE_ONLY);
+    }
+
+    static List<Candidate> softwareOnlyCandidates(int w, int h, HighProfileClock.Rate rate,
+                                                  boolean encoder, int bitrate) throws IOException {
+        return candidates(w, h, rate, encoder, bitrate, false, Lane.SOFTWARE_ONLY_EMULATOR);
+    }
+
+    private static List<Candidate> candidates(int w, int h, HighProfileClock.Rate rate, boolean encoder,
+                                              int bitrate, boolean surface, Lane lane) throws IOException {
         validateRequest(w, h, rate, encoder, bitrate);
         if (Build.VERSION.SDK_INT < 29) throw new IOException("Cannot identify hardware codecs before API 29.");
+        if (lane == Lane.SOFTWARE_ONLY_EMULATOR) {
+            requireSoftwareGuest(w, h, rate);
+            if (surface) throw new IOException("Software-only qualification uses flexible image planes.");
+        }
         int fps = (int)rate.num;
         // Byte-buffer path requires Image planes. No guessing the packing of vendor color formats.
         int color = surface ? CodecCapabilities.COLOR_FormatSurface : CodecCapabilities.COLOR_FormatYUV420Flexible;
@@ -68,8 +110,7 @@ final class HighProfileCodecs {
         }
         List<Candidate> result = new ArrayList<>();
         for (MediaCodecInfo codec : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
-            if (!usableIdentity(encoder, codec.isEncoder(), codec.isAlias(),
-                    codec.isHardwareAccelerated(), codec.isSoftwareOnly())) continue;
+            if (!matchesIdentity(codec, encoder, lane)) continue;
             try {
                 CodecCapabilities cap = codec.getCapabilitiesForType(MIME);
                 VideoCapabilities video = cap.getVideoCapabilities();
@@ -89,7 +130,9 @@ final class HighProfileCodecs {
                 // Unsupported MIME or inconsistent vendor metadata: skip this codec, not the guards.
             }
         }
-        if (result.isEmpty()) throw new IOException("No hardware AVC codec advertises that exact video profile.");
+        if (result.isEmpty()) throw new IOException(lane == Lane.HARDWARE_ONLY
+                ? "No hardware AVC codec advertises that exact video profile."
+                : "No allowlisted software-only AVC codec advertises the exact emulator profile.");
         return Collections.unmodifiableList(result);
     }
 

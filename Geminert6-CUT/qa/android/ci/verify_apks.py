@@ -67,7 +67,7 @@ def validate_elf(b,machine):
     require(loads>0,"ELF contains no loadable segments")
 
 
-NATIVE_RUNNERS = {"org.geminert6.cut.NativeQualification", "org.geminert6.cut.HighProfileNativeQualification"}
+NATIVE_RUNNERS = {"org.geminert6.cut.NativeQualification", "org.geminert6.cut.HighProfileNativeQualification", "org.geminert6.cut.SoftwareOnlyNativeQualification"}
 
 def validate_instrumentation(xml):
     starts=list(re.finditer(r"(?m)^([ \t]*)E: instrumentation\b[^\n]*$",xml))
@@ -128,7 +128,8 @@ def actual(bt,app,test):
             "appAbis":["arm64-v8a","x86_64"],"nativeLoadAlignmentAtLeast16384":True,
             "zipAlignmentVerified":True,"noDeclaredAppOrTestPermissions":True,
             "instrumentationRunner":"org.geminert6.cut.qualification/org.geminert6.cut.NativeQualification",
-            "highProfileInstrumentationRunner":"org.geminert6.cut.qualification/org.geminert6.cut.HighProfileNativeQualification"}
+            "highProfileInstrumentationRunner":"org.geminert6.cut.qualification/org.geminert6.cut.HighProfileNativeQualification",
+            "softwareOnlyInstrumentationRunner":"org.geminert6.cut.qualification/org.geminert6.cut.SoftwareOnlyNativeQualification"}
 
 
 def main():

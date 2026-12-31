@@ -5,13 +5,14 @@ on:
   workflow_dispatch:
     inputs:
       qualification_mode:
-        description: Native qualification scope (R0 default; high-profile requires every hardware trial)
+        description: Native qualification scope (R0 default; high-profile hardware trials; software-only emulator development)
         type: choice
         required: true
         default: r0
         options:
           - r0
           - high-profile
+          - software-only
 permissions:
   contents: read
 concurrency:
@@ -41,7 +42,7 @@ jobs:
         if: always() && !cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2, reviewed prior workflow pin
         with:
-          name: ${{ inputs.qualification_mode == 'high-profile' && 'CUT-Android-high-profile-summary' || 'CUT-Android-native-emulator-summary' }}
+          name: ${{ inputs.qualification_mode == 'high-profile' && 'CUT-Android-high-profile-summary' || inputs.qualification_mode == 'software-only' && 'CUT-Android-software-only-summary' || 'CUT-Android-native-emulator-summary' }}
           path: ${{ runner.temp }}/cut-android-summary/summary.json
           if-no-files-found: error
           retention-days: 3

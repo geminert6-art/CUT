@@ -61,6 +61,17 @@ public final class HighProfileClockTest {
         check(!HighProfileCodecs.usableIdentity(true,true,true,true,false));
         check(!HighProfileCodecs.usableIdentity(true,true,false,false,false));
         check(!HighProfileCodecs.usableIdentity(true,true,false,true,true));
+        check(HighProfileCodecs.supportedSoftwareProfile(1280,720,r));
+        check(!HighProfileCodecs.supportedSoftwareProfile(720,1280,r));
+        check(!HighProfileCodecs.supportedSoftwareProfile(3840,2160,r));
+        check(!HighProfileCodecs.supportedSoftwareProfile(1280,720,new HighProfileClock.Rate(60,1)));
+        check(HighProfileCodecs.usableSoftwareIdentity("c2.android.avc.encoder",true,true,false,false,true));
+        check(HighProfileCodecs.usableSoftwareIdentity("OMX.google.h264.decoder",false,false,false,false,true));
+        check(!HighProfileCodecs.usableSoftwareIdentity("c2.android.avc.encoder",true,true,true,false,true));
+        check(!HighProfileCodecs.usableSoftwareIdentity("c2.android.avc.encoder",true,true,false,true,true));
+        check(!HighProfileCodecs.usableSoftwareIdentity("c2.android.avc.encoder",true,true,false,false,false));
+        check(!HighProfileCodecs.usableSoftwareIdentity("c2.android.avc.decoder",true,true,false,false,true));
+        check(!HighProfileCodecs.usableSoftwareIdentity("unreviewed.codec",true,true,false,false,true));
         System.out.println("PASS host: " + checked + " presentation timestamps, end bounds, admission refusals.");
     }
 }
