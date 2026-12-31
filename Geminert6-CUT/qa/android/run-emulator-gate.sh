@@ -84,7 +84,7 @@ fi
 done_stage
 stage capture-instrumentation
 set +e
-timeout 600 "$CUT_QA_ADB" -s "$CUT_QA_SERIAL" shell am instrument -w org.geminert6.cut.qualification/org.geminert6.cut.NativeQualification > "$LOGDIR/instrumentation" 2>&1
+timeout 600 "$CUT_QA_ADB" -s "$CUT_QA_SERIAL" shell am instrument -w --no-test-api-access org.geminert6.cut.qualification/org.geminert6.cut.NativeQualification > "$LOGDIR/instrumentation" 2>&1
 rc=$?
 set -e
 # The capture step records completion of output collection, not test success.

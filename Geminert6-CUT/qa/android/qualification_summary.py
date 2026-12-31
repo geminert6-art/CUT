@@ -16,6 +16,11 @@ REQUIRED=(
 # No raw text, host paths, test exception messages or arbitrary package
 # manager error codes may leave the disposable private guest job.
 FAILURE_RULES=(
+ ("framework-signature-denied",r"does not have a signature matching (?:the )?target"),
+ ("framework-caller-denied",r"not allowed because it.s not started from SHELL"),
+ ("framework-hidden-api-denied",r"\bDISABLE_HIDDEN_API_CHECKS\b|Permission Denial.{0,200}disable hidden API checks"),
+ ("framework-target-not-found",r"Unable to find instrumentation target package"),
+ ("framework-target-no-code",r"Instrumentation target has no code"),
  ("install-test-only",r"\bINSTALL_FAILED_TEST_ONLY\b"),
  ("install-invalid-apk",r"\bINSTALL_FAILED_INVALID_APK\b|\bINSTALL_PARSE_FAILED_[A-Z_]+\b"),
  ("install-signature",r"\bINSTALL_FAILED_UPDATE_INCOMPATIBLE\b|\bINSTALL_FAILED_BAD_SIGNATURE\b|signature.{0,160}(?:does not match|does not have|not match|matching target)|not signed with (?:the )?same"),
@@ -34,7 +39,7 @@ FAILURE_RULES=(
  ("framework-runner-start",r"Unable to start instrumentation|Unable to start Instrumentation"),
  ("framework-process-crashed",r"Process crashed|shortMsg=Process crashed|FATAL EXCEPTION"),
  ("journal-private-entry",r"unsafe or unavailable private CUT entry|private fixture dir unavailable"),
- ("runtime-permission-denied",r"Permission denied|EACCES|Operation not permitted|EPERM"),
+ ("runtime-permission-denied",r"\bPermission denied\b|\bEACCES\b|\bOperation not permitted\b|\bEPERM\b"),
  ("runtime-read-only",r"Read-only file system|EROFS"),
  ("runtime-file-missing",r"No such file or directory|FileNotFoundException"),
  ("runtime-io",r"IOException"),
@@ -46,6 +51,39 @@ FAILURE_CATEGORIES=frozenset(k for k,_ in FAILURE_RULES)|{"none","timeout","nonz
 GATE_STEPS=("apk-preflight","guest-preflight","fresh-target","install-app","install-test",
             "runner-registration","capture-instrumentation","native-result","post-apk-sha","record-identity")
 
+
+CONTEXT_PATTERNS={
+ 'frameworkFailedMarker':r'\bINSTRUMENTATION_FAILED\b',
+ 'frameworkAbortedMarker':r'\bINSTRUMENTATION_ABORTED\b',
+ 'frameworkStartStatus':r'^INSTRUMENTATION_STATUS:\s*id=ActivityManagerService\s*$',
+ 'frameworkErrorStatus':r'^INSTRUMENTATION_STATUS:\s*Error=',
+ 'nativeFailureMarker':r'^(?:INSTRUMENTATION_(?:STATUS|RESULT): stream=\s*)?\s*FAIL native qualification\b',
+ 'processCrashReported':r'\bProcess crashed\b',
+ 'permissionDeniedPhrase':r'\bPermission denied\b',
+ 'permissionDenialPhrase':r'\bPermission Denial\b',
+ 'operationNotPermittedPhrase':r'\bOperation not permitted\b',
+ 'errnoEacces':r'\bEACCES\b', 'errnoEperm':r'\bEPERM\b',
+ 'securityException':r'\bSecurityException\b',
+ 'errnoException':r'\bErrnoException\b',
+ 'fileNotFoundException':r'\bFileNotFoundException\b',
+}
+PERMISSION_OPS=('open','openat','mkdir','mkdirat','rename','renameat','link','unlink','stat','lstat','read','write','fsync','chmod','access','mmap','mprotect','execve','dlopen')
+def failure_context(raw):
+    facts={k:bool(re.search(p,raw,re.I|re.M)) for k,p in CONTEXT_PATTERNS.items()}
+    op='unknown'
+    denied=r'\b(?:Permission denied|Permission Denial|Operation not permitted|EACCES|EPERM)\b'
+    for line in raw.splitlines():
+        line=line[:1024]
+        if not re.search(denied,line,re.I):continue
+        m=re.search(r'\b('+'|'.join(PERMISSION_OPS)+r')(?:(?:\s+failed:)|(?:\s+[/\(])|(?:\s*:\s*)|(?:\()|(?:\s+\d+))',line,re.I)
+        if m:op=m.group(1).lower();break
+    return {**facts,'permissionOperation':op,'resultCodeCount':min(16,len(re.findall(r'^INSTRUMENTATION_CODE:\s*-?\d+\s*$',raw,re.M)))}
+def safe_failure_context(v):
+    if not isinstance(v,dict) or any(type(v.get(k)) is not bool for k in CONTEXT_PATTERNS):return None
+    if v.get('permissionOperation') not in ('unknown',*PERMISSION_OPS):return None
+    count=v.get('resultCodeCount')
+    if type(count) is not int or not 0<=count<=16:return None
+    return {**{k:v[k] for k in CONTEXT_PATTERNS},'permissionOperation':v['permissionOperation'],'resultCodeCount':count}
 
 def failure_category(raw,exit_code,passed=False):
     if passed:return "none"
@@ -68,13 +106,13 @@ def summarize(raw:str, exit_code:int)->dict:
     passed=exit_code==0 and codes==['-1'] and not failed and all(v=='passed' for v in results.values())
     return {'scope':'CUT actual disposable Android emulator instrumentation; not real device certification',
             'instrumentExit':exit_code,'resultCode':codes[-1] if len(codes)==1 else None,
-            'checks':results,'explicitFailure':failed,'failureCategory':failure_category(raw,exit_code,passed),
+            'checks':results,'explicitFailure':failed,'failureCategory':failure_category(raw,exit_code,passed),'failureContext':failure_context(raw),
             'passed':passed}
 def main():
     p=argparse.ArgumentParser();p.add_argument('--log',type=Path,required=True);p.add_argument('--exit-code',type=int,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('--diagnose-only',action='store_true');a=p.parse_args()
     if not a.log.is_file() or a.log.is_symlink() or a.log.stat().st_size>4<<20:raise SystemExit('Missing or oversized instrumentation output')
     raw=a.log.read_text(encoding='utf-8',errors='replace')
-    data={'failureCategory':failure_category(raw,a.exit_code)} if a.diagnose_only else summarize(raw,a.exit_code)
+    data={'failureCategory':failure_category(raw,a.exit_code),'failureContext':failure_context(raw)} if a.diagnose_only else summarize(raw,a.exit_code)
     with a.out.open('x',encoding='utf-8') as f:json.dump(data,f,sort_keys=True,indent=2);f.write('\n')
     print(json.dumps(data,sort_keys=True));return 0 if a.diagnose_only or data['passed'] else 1
 if __name__=='__main__':sys.exit(main())

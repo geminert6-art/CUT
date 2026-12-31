@@ -23,6 +23,14 @@ class SummaryTest(unittest.TestCase):
                        ("INSTALL_FAILED_NO_MATCHING_ABIS /private","install-abi")):
    self.assertEqual(summarize(raw,0)["failureCategory"],category)
 
+ def test_bounded_permission_context_and_exact_tokens(self):
+  self.assertEqual(summarize("INSTRUMENTATION_FAILED: RuntimePermission StorageAccess",0)["failureCategory"],"framework-instrumentation-failed")
+  r=summarize("INSTRUMENTATION_FAILED: open /PRIVATE_SYNTHETIC_DETAIL: permission denied",0)
+  self.assertEqual(r["failureContext"]["permissionOperation"],"open")
+  self.assertTrue(r["failureContext"]["permissionDeniedPhrase"])
+  self.assertNotIn("PRIVATE_SYNTHETIC_DETAIL",json.dumps(r))
+  self.assertEqual(summarize("Permission Denial: disable hidden API checks",0)["failureCategory"],"framework-hidden-api-denied")
+
  def test_emulator_wrapper_fake_adb_classification_and_trace(self):
   # This is a local harness regression test using only an explicitly synthetic
   # executable. It is NOT Android installation or instrumentation evidence.
@@ -45,6 +53,7 @@ elif a[0]=="install":
 elif a[:4]==["shell","pm","list","instrumentation"]:
  if mode!="registration-fail":print("instrumentation:org.geminert6.cut.qualification/org.geminert6.cut.NativeQualification (target=org.geminert6.cut)")
 elif a[:4]==["shell","am","instrument","-w"]:
+ assert a[4:]==["--no-test-api-access","org.geminert6.cut.qualification/org.geminert6.cut.NativeQualification"]
  if mode=="framework-fail":print("INSTRUMENTATION_STATUS: Error=Unable to find instrumentation info for: PRIVATE_SYNTHETIC_DETAIL\nINSTRUMENTATION_FAILED: PRIVATE_SYNTHETIC_DETAIL")
  else:print(os.environ["SYNTHETIC_SUCCESS_MARKERS"])
 else:raise SystemExit(19)

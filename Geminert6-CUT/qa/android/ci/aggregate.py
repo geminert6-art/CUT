@@ -9,7 +9,7 @@ import re
 import sys
 
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parent.parent))
-from qualification_summary import REQUIRED,FAILURE_CATEGORIES,GATE_STEPS
+from qualification_summary import REQUIRED,FAILURE_CATEGORIES,GATE_STEPS,safe_failure_context
 
 PHASES=("source","kvm","tools","build","sign","fixture-media","boot","instrumentation","source-after")
 CHECKS=tuple(REQUIRED)
@@ -50,10 +50,11 @@ def gate_diagnostics(work):
                 else:valid=False;break
     except (OSError,UnicodeError):valid=False
     if not valid:phases={p:"not-observed" for p in GATE_STEPS}
-    value=safe_json(work/"qualification/qualification.json").get("failureCategory")
-    if value is None:value=safe_json(work/"qualification/failure-category.json").get("failureCategory")
+    raw=safe_json(work/"qualification/qualification.json")
+    if raw.get("failureCategory") is None:raw=safe_json(work/"qualification/failure-category.json")
+    value=raw.get("failureCategory")
     category=value if isinstance(value,str) and value in FAILURE_CATEGORIES else "unavailable"
-    return {"traceValid":valid,"steps":phases,"failureCategory":category}
+    return {"traceValid":valid,"steps":phases,"failureCategory":category,"failureContext":safe_failure_context(raw.get("failureContext"))}
 
 def observed_gate(qualification,identity,signed):
     checks=qualification.get("checks")
@@ -189,6 +190,7 @@ def main():
     for phase in GATE_STEPS:
         print("Android qualification step:",phase,d["steps"][phase])
     print("Android qualification failure category:",d["failureCategory"])
+    if d["failureContext"] is not None: print("Android qualification bounded failure context:",json.dumps(d["failureContext"],sort_keys=True))
     return 0 if data["passed"] else 1
 
 if __name__=="__main__":sys.exit(main())
