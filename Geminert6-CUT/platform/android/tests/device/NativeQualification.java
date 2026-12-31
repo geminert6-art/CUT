@@ -24,6 +24,7 @@ public final class NativeQualification extends Instrumentation {
  @Override public void onStart(){
   Bundle report=new Bundle();
   NativeMedia.AacClockEvidence evidence=new NativeMedia.AacClockEvidence();
+  NativeMedia.ExportPcmEvidence pcmEvidence=new NativeMedia.ExportPcmEvidence();
   try{
    File root=new File(getTargetContext().getNoBackupFilesDir(),"cut-native-qualification-"+UUID.randomUUID());need(root.mkdir(),"private fixture dir unavailable");
    // Ordinary app-private filesystem; no adb or root permissions. This gate
@@ -62,7 +63,7 @@ public final class NativeQualification extends Instrumentation {
    trace(NativeMedia.Phase.ADMIT);
    JSONObject admitted=new JSONObject(project.admit(proof.toString()));
    trace(NativeMedia.Phase.OUTPUT_STAGE);
-   File output=new File(store.makeStage(true));NativeMedia.Counts counts=NativeMedia.export(admitted.getJSONObject("plan"),originals,work,output,stop,ignored->{},this::trace);
+   File output=new File(store.makeStage(true));NativeMedia.Counts counts=NativeMedia.export(admitted.getJSONObject("plan"),originals,work,output,stop,ignored->{},this::trace,pcmEvidence);
    trace(NativeMedia.Phase.REVISION_VERIFY);
    project.verifyOutput(admitted.getString("revision"),counts.frames,counts.samples);need(counts.frames==118,"native decoded frames");pass("actual AVC + AAC native transcode, mux and independent frame/audio verification");
    trace(NativeMedia.Phase.PORTABLE_PACK);String pkg=store.makeStage(true);project.pack(pkg);trace(NativeMedia.Phase.PORTABLE_IMPORT);String importedID=store.importPackage(pkg);
@@ -75,6 +76,6 @@ public final class NativeQualification extends Instrumentation {
    pass("MainActivity launch");
    runOnMainSync(activity::finish);
    report.putString("stream","\nPASS native qualification. Manual SAF, accessibility and real device hardware matrix remain required.\n");finish(Activity.RESULT_OK,report);
-  }catch(Throwable failure){report.putString("stream","\nFAIL native qualification: "+failure+"\n"+(evidence.failedLine==null?"":evidence.failedLine+"\n"));finish(Activity.RESULT_CANCELED,report);}
+  }catch(Throwable failure){report.putString("stream","\nFAIL native qualification: "+failure+"\n"+(evidence.failedLine==null?"":evidence.failedLine+"\n")+(pcmEvidence.failedLine==null?"":pcmEvidence.failedLine+"\n")+(pcmEvidence.formatLine==null?"":pcmEvidence.formatLine+"\n"));finish(Activity.RESULT_CANCELED,report);}
  }
 }

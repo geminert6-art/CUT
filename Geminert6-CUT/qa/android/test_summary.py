@@ -57,6 +57,21 @@ class SummaryTest(unittest.TestCase):
   for trace in ("CUT_EXPORT_STAGE_V1 PROOF_REPROBE\nCUT_EXPORT_STAGE_V1 PLAN","CUT_EXPORT_STAGE_V1 PROOF_REPROBE\nCUT_EXPORT_STAGE_V1 PROOF_REPROBE","CUT_EXPORT_STAGE_V1 PROOF_REPROBE SECRET_PATH","CUT_EXPORT_STAGE_V1 SECRET_PATH"):
    r=summarize(trace,0);self.assertIsNone(r["failureContext"]["exportStages"]);self.assertNotIn("SECRET_PATH",json.dumps(r))
 
+ def test_synthetic_alignment_evidence_does_not_admit_export(self):
+  prefix="FAIL native qualification: java.io.IOException: AAC verification found a shifted or materially different audio window.\n"
+  row="CUT_EXPORT_PCM_V1 expected=188800 decoded=189440 signedLag=1600 zeroErrorPPM=1600000 alignedErrorPPM=98000 candidateErrorPPM=100000 competitorErrorPPM=110000"
+  r=summarize(prefix+row,0)
+  self.assertEqual(r["failureContext"]["exportPcm"]["signedLag"],1600);self.assertFalse(r["passed"])
+  for altered in (row+" path=SECRET",row+"\n"+row,row.replace("signedLag=1600","signedLag=4096")):
+   r=summarize(prefix+altered,0);self.assertIsNone(r["failureContext"]["exportPcm"]);self.assertNotIn("SECRET",json.dumps(r))
+
+ def test_export_format_exact_bounded_data(self):
+  prefix="FAIL native qualification: java.io.IOException: AAC verification found a shifted or materially different audio window.\n"
+  row="CUT_EXPORT_FORMAT_V1 codecClass=1 encDelay=-1 encPadding=-1 packets=185 firstPts=0 lastPts=3925333 finalDuration=3933333 finalDelay=-1 finalPadding=-1"
+  r=summarize(prefix+row,0);self.assertEqual(r["failureContext"]["exportFormat"]["packets"],185);self.assertFalse(r["passed"])
+  for altered in (row+" path=SECRET",row+"\n"+row,row.replace("codecClass=1","codecClass=3")):
+   r=summarize(prefix+altered,0);self.assertIsNone(r["failureContext"]["exportFormat"]);self.assertNotIn("SECRET",json.dumps(r))
+
  def test_emulator_wrapper_fake_adb_classification_and_trace(self):
   # This is a local harness regression test using only an explicitly synthetic
   # executable. It is NOT Android installation or instrumentation evidence.

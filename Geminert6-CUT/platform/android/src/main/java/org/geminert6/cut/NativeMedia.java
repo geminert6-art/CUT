@@ -141,6 +141,36 @@ final class NativeMedia {
             if(first<16||first>file.length()||type!=0x66747970)throw fail("The selected file is not a qualified MP4 (FTYP header required).");
         }
     }
+    // Synthetic qualification diagnostics only. Never used to admit or modify output.
+    static final class ExportPcmEvidence {
+        String failedLine,formatLine;
+        int codecClass,encDelay=-1,encPadding=-1;long firstPts=-1,lastPts=-1,packets,finalDuration=-1;int finalDelay=-1,finalPadding=-1;
+        static int trim(MediaFormat f,String k){int v=field(f,k,-1);return v>=0&&v<=8192?v:-1;}
+        void encoder(MediaCodec codec,MediaFormat f){
+            String name=codec.getName();codecClass="c2.android.aac.encoder".equals(name)?1:"OMX.google.aac.encoder".equals(name)?2:0;
+            encDelay=trim(f,MediaFormat.KEY_ENCODER_DELAY);encPadding=trim(f,MediaFormat.KEY_ENCODER_PADDING);
+        }
+        void packet(long pts){if(pts>=0&&pts<=130000000&&packets<6000){if(packets==0)firstPts=pts;lastPts=pts;packets++;}}
+        void mux(MediaFormat f){long d=f.containsKey(MediaFormat.KEY_DURATION)?f.getLong(MediaFormat.KEY_DURATION):-1;finalDuration=d>=0&&d<=130000000?d:-1;finalDelay=trim(f,MediaFormat.KEY_ENCODER_DELAY);finalPadding=trim(f,MediaFormat.KEY_ENCODER_PADDING);}
+        void formatRecord(){formatLine="CUT_EXPORT_FORMAT_V1 codecClass="+codecClass+" encDelay="+encDelay+" encPadding="+encPadding+" packets="+packets+" firstPts="+firstPts+" lastPts="+lastPts+" finalDuration="+finalDuration+" finalDelay="+finalDelay+" finalPadding="+finalPadding;}
+        static long q(double v){return Double.isFinite(v)?(long)Math.max(0,Math.min(1000000000,Math.round(v))):1000000000L;}
+        static byte[] readSmall(File f)throws IOException{
+            long n=f.length();if(n<32768||n>2400000||n%4!=0)throw fail("Unqualified diagnostic fixture size.");
+            byte[] b=new byte[(int)n];try(DataInputStream in=new DataInputStream(new FileInputStream(f))){in.readFully(b);if(in.read()!=-1)throw fail("Unqualified diagnostic fixture size.");}return b;
+        }
+        static double score(byte[] a,byte[] b,int lag,int step){
+            int start=Math.max(0,-lag),end=Math.min(a.length/4,b.length/4-lag);double sq=0,energy=0;
+            for(int i=start;i<end;i+=step)for(int j=0;j<4;j+=2){int u=shortAt(a,i*4+j),v=shortAt(b,(i+lag)*4+j),d=u-v;sq+=(double)d*d;energy+=(double)u*u;}
+            return energy>0?Math.sqrt(sq/energy)*1000000:Double.POSITIVE_INFINITY;
+        }
+        void capture(File expected,File decoded){failedLine=null;try{
+            byte[] a=readSmall(expected),b=readSmall(decoded);int n=a.length/4,m=b.length/4,step=Math.max(1,n/512);
+            double best=Double.POSITIVE_INFINITY,second=Double.POSITIVE_INFINITY;int lag=0;double[] scores=new double[4097];
+            for(int l=-2048;l<=2048;l++){double s=score(a,b,l,step);scores[l+2048]=s;if(s<best){best=s;lag=l;}}
+            for(int l=-2048;l<=2048;l++)if(Math.abs(l-lag)>1)second=Math.min(second,scores[l+2048]);
+            int fine=Math.max(1,n/8192);failedLine="CUT_EXPORT_PCM_V1 expected="+n+" decoded="+m+" signedLag="+lag+" zeroErrorPPM="+q(score(a,b,0,fine))+" alignedErrorPPM="+q(score(a,b,lag,fine))+" candidateErrorPPM="+q(best)+" competitorErrorPPM="+q(second);
+        }catch(IOException ignored){failedLine=null;}}
+    }
     static final class AacClockEvidence {
         String failedLine;
         static long bounded(long v,long lo,long hi,long absent){return v>=lo&&v<=hi?v:absent;}
@@ -204,9 +234,10 @@ final class NativeMedia {
     }
     static final class Encoder implements AutoCloseable{
         MediaCodec codec;MediaMuxer mux;int track=-1,color;boolean started,muxStarted,finished;long previous=-1,packets;
-        final AtomicBoolean cancel; final boolean video;
-        Encoder(File file,boolean isVideo,AtomicBoolean stop)throws Exception{
-            video=isVideo;cancel=stop;
+        final AtomicBoolean cancel; final boolean video; final ExportPcmEvidence pcmProof;
+        Encoder(File file,boolean isVideo,AtomicBoolean stop)throws Exception{this(file,isVideo,stop,null);}
+        Encoder(File file,boolean isVideo,AtomicBoolean stop,ExportPcmEvidence proof)throws Exception{
+            video=isVideo;cancel=stop;pcmProof=proof;
             try{
                 if(file.exists())throw fail("Encoder destination already exists.");
                 MediaFormat f;
@@ -230,13 +261,13 @@ final class NativeMedia {
         void drain(long timeout)throws Exception{
             MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
             int n=codec.dequeueOutputBuffer(info,timeout);
-            if(n==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED){if(muxStarted)throw fail("Encoder changed output format after start.");MediaFormat f=codec.getOutputFormat();track=mux.addTrack(f);mux.start();muxStarted=true;}
+            if(n==MediaCodec.INFO_OUTPUT_FORMAT_CHANGED){if(muxStarted)throw fail("Encoder changed output format after start.");MediaFormat f=codec.getOutputFormat();if(!video&&pcmProof!=null)pcmProof.encoder(codec,f);track=mux.addTrack(f);mux.start();muxStarted=true;}
             else if(n>=0){
                 try{
                     if(info.size>0&&(info.flags&MediaCodec.BUFFER_FLAG_CODEC_CONFIG)==0){
                         if(!muxStarted||info.presentationTimeUs<0||info.presentationTimeUs<=previous||info.size>8L<<20)throw fail("Encoded packet timing is not monotonic.");
                         ByteBuffer b=codec.getOutputBuffer(n);if(b==null)throw fail("Encoder output unavailable.");b.position(info.offset);b.limit(info.offset+info.size);
-                        mux.writeSampleData(track,b,info);previous=info.presentationTimeUs;if(++packets>(video?MAX_FRAMES+1:6000))throw fail("Encoded packet cap reached.");
+                        mux.writeSampleData(track,b,info);if(!video&&pcmProof!=null)pcmProof.packet(info.presentationTimeUs);previous=info.presentationTimeUs;if(++packets>(video?MAX_FRAMES+1:6000))throw fail("Encoded packet cap reached.");
                     }
                     if((info.flags&MediaCodec.BUFFER_FLAG_END_OF_STREAM)!=0)finished=true;
                 }finally{codec.releaseOutputBuffer(n,false);}
@@ -267,9 +298,9 @@ final class NativeMedia {
     static int shortAt(byte[] samples,int i){return (short)((samples[i]&255)|((samples[i+1]&255)<<8));}
     static void writeShort(byte[] b,int i,int value){b[i]=(byte)value;b[i+1]=(byte)(value>>8);}
     static int amplified(int v,double g){return (int)Math.max(-32768,Math.min(32767,Math.round(v*g)));}
-    static void encodeAudio(JSONArray segments,long samples,Map<String,Original> sources,File tmp,File expectedPCM,AtomicBoolean stop,Work progress,PhaseTrace trace)throws Exception{
+    static void encodeAudio(JSONArray segments,long samples,Map<String,Original> sources,File tmp,File expectedPCM,AtomicBoolean stop,Work progress,PhaseTrace trace,ExportPcmEvidence pcmEvidence)throws Exception{
         enter(trace,Phase.AUDIO_ENCODER_INIT);
-        try(Encoder enc=new Encoder(tmp,false,stop);FileOutputStream expected=new FileOutputStream(expectedPCM)){
+        try(Encoder enc=new Encoder(tmp,false,stop,pcmEvidence);FileOutputStream expected=new FileOutputStream(expectedPCM)){
             enter(trace,Phase.AUDIO_PCM);
             int segIndex=0;long at=0;byte[] dst=new byte[4096];RandomAccessFile pcm=null;JSONObject active=null;int channels=0;double gain=1;long srcStart=0,sliceStart=0,sliceEnd=0;
             try{
@@ -344,6 +375,9 @@ final class NativeMedia {
         return export(plan,originals,tempDir,output,stop,progress,null);
     }
     static Counts export(JSONObject plan,Map<String,Original> originals,File tempDir,File output,AtomicBoolean stop,Work progress,PhaseTrace trace)throws Exception{
+        return export(plan,originals,tempDir,output,stop,progress,trace,null);
+    }
+    static Counts export(JSONObject plan,Map<String,Original> originals,File tempDir,File output,AtomicBoolean stop,Work progress,PhaseTrace trace,ExportPcmEvidence pcmEvidence)throws Exception{
         enter(trace,Phase.PLAN);
         JSONArray segments=plan.getJSONArray("segments");long frames=plan.getLong("frames"),samples=plan.getLong("samples");
         if(frames<1||frames>MAX_FRAMES||samples!=frames*1600L||segments.length()<1||segments.length()>64)throw fail("Native render plan is outside qualified bounds.");
@@ -367,13 +401,13 @@ final class NativeMedia {
                 }
                 if(evidence.size()!=frames)throw fail("Render frame count mismatch.");enter(trace,Phase.VIDEO_EOS);enc.end(us(frames,FPS));
             }
-            encodeAudio(segments,samples,originals,a,expectedPCM,stop,progress,trace);
+            encodeAudio(segments,samples,originals,a,expectedPCM,stop,progress,trace,pcmEvidence);
             enter(trace,Phase.MUX);combine(v,a,output,stop);check(stop);progress.tick("Decoding the complete export for verification");
-            enter(trace,Phase.OUTPUT_PROFILE);MediaExtractor ex=open(output);try{if(ex.getTrackCount()!=2)throw fail("Output must contain exactly one AVC and one AAC track.");checkVideo(ex.getTrackFormat(0));checkAudio(ex.getTrackFormat(1));}finally{ex.release();}
+            enter(trace,Phase.OUTPUT_PROFILE);MediaExtractor ex=open(output);try{if(ex.getTrackCount()!=2)throw fail("Output must contain exactly one AVC and one AAC track.");checkVideo(ex.getTrackFormat(0));checkAudio(ex.getTrackFormat(1));if(pcmEvidence!=null)pcmEvidence.mux(ex.getTrackFormat(1));}finally{ex.release();}
             enter(trace,Phase.VIDEO_VERIFY);long actualFrames=video(output,false,stop,(n,im)->{if(n>=evidence.size())throw fail("Unexpected extra video frame.");sameFrame(evidence.get((int)n),frameSignature(im));});
             enter(trace,Phase.AUDIO_DECODE);Counts decoded=audio(output,1,decodedPCM,stop);
             enter(trace,Phase.AUDIO_CLOCK);if(actualFrames!=frames||Math.abs(decoded.samples-samples)>1024||Math.abs(decoded.audioOffset)>1||decoded.channels!=2)throw fail("Independent decoded export duration differs.");
-            enter(trace,Phase.PCM_VERIFY);sameAudio(expectedPCM,decodedPCM,stop);
+            enter(trace,Phase.PCM_VERIFY);try{sameAudio(expectedPCM,decodedPCM,stop);}catch(IOException mismatch){if(pcmEvidence!=null){pcmEvidence.capture(expectedPCM,decodedPCM);pcmEvidence.formatRecord();}throw mismatch;}
             enter(trace,Phase.OUTPUT_SYNC);try(RandomAccessFile f=new RandomAccessFile(output,"rw")){f.getFD().sync();}
             decoded.frames=actualFrames;return decoded;
         }catch(Exception e){ if(output.isFile())output.delete();throw e; }
