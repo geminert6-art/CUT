@@ -78,7 +78,7 @@ func highUsage(p *highProject) (int64, error) {
 			return 0, errors.New("asset files differ")
 		}
 		for _, f := range files {
-			if f.Name() != "original.mp4" && f.Name() != "receipt.json" && f.Name() != "proxy.mp4" && f.Name() != "proxy.wav" && f.Name() != "proxy.json" && f.Name() != "normalized.wav" {
+			if f.Name() != "original.mp4" && f.Name() != "receipt.json" && f.Name() != "proxy.mp4" && f.Name() != "proxy.wav" && f.Name() != "proxy.json" && f.Name() != "normalized.wav" && f.Name() != "normalized.mp4" {
 				return 0, errors.New("unexpected asset file")
 			}
 			i, e := os.Lstat(filepath.Join(dir, f.Name()))
@@ -139,12 +139,12 @@ func (h *highWorkspace) startImport(w http.ResponseWriter, r *http.Request, o ma
 	kind, d := str(o["kind"])
 	name, f := str(o["label"])
 	size, g := num(o["bytes"])
-	if a != nil || b != nil || c != nil || d != nil || f != nil || g != nil || !assetID.MatchString(req) || !assetID.MatchString(ws) || !assetID.MatchString(rev) || (kind != "video" && kind != "audio" && kind != "audio-normalized") || size < 1 || size > highMaxAsset {
+	if a != nil || b != nil || c != nil || d != nil || f != nil || g != nil || !assetID.MatchString(req) || !assetID.MatchString(ws) || !assetID.MatchString(rev) || (kind != "video" && kind != "audio" && kind != "audio-normalized" && kind != "video-normalized" && kind != "video-normalized-confirm") || size < 1 || size > highMaxAsset {
 		fail(w, 400, "Invalid source receipt or byte ceiling")
 		return
 	}
 	name = label(name)
-	if h.native != nil && (kind == "audio-normalized" || h.tools.FFprobe == "" || h.tools.FFmpeg == "") {
+	if h.native != nil && (kind == "audio-normalized" || kind == "video-normalized" || kind == "video-normalized-confirm" || h.tools.FFprobe == "" || h.tools.FFmpeg == "") {
 		fail(w, 409, "Native qualification currently accepts only exact video or PCM original imports")
 		return
 	}
@@ -345,6 +345,20 @@ func (h *highWorkspace) verifyImport(j *highImport) {
 			if e == nil {
 				src.Video = &v
 			}
+		} else if j.Kind == "video-normalized" || j.Kind == "video-normalized-confirm" {
+			used, x := highUsage(j.Project)
+			free, y := highFree(j.Project.Dir)
+			if x != nil || y != nil {
+				e = errors.New("video normalization storage unavailable")
+			} else {
+				cap := min(highMaxProject-used-maxReceipt, free-highReserveFloor, highMaxAsset)
+				n, x := streammedia.NormalizeSelectedVideo(ctx, t, streammedia.DirectAsset{Path: path, SHA256: hash, Bytes: j.Total}, filepath.Join(j.Stage, "normalized.mp4"), streammedia.VideoNormalizeOptions{MaxOriginalBytes: highMaxAsset, MaxNormalizedBytes: cap, MaxFrames: timeline2.MaxFrames, MaxDecodedPixels: 120_000_000_000, ConfirmUntaggedSDR709: j.Kind == "video-normalized-confirm"})
+				e = x
+				if e == nil {
+					src.Video = &n.Video
+					norm = &highNormalized{SHA256: n.NormalizedSHA256, Bytes: n.Bytes, OriginalCodec: n.OriginalCodec, OriginalContainer: n.OriginalContainer, VideoProof: &n}
+				}
+			}
 		} else if j.Kind == "audio-normalized" {
 			used, x := highUsage(j.Project)
 			free, y := highFree(j.Project.Dir)
@@ -430,7 +444,7 @@ func (h *highWorkspace) verifyImport(j *highImport) {
 		} // Fresh destination never replaces any record.
 		files := append([]string{"original.mp4", "receipt.json"}, proxyFiles...)
 		if norm != nil {
-			files = append(files, "normalized.wav")
+			files = append(files, normalizedName(src))
 		}
 		for _, name := range files {
 			if x = os.Link(filepath.Join(j.Stage, name), filepath.Join(dest, name)); x != nil {

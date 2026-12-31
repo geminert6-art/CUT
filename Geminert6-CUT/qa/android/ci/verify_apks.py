@@ -67,6 +67,27 @@ def validate_elf(b,machine):
     require(loads>0,"ELF contains no loadable segments")
 
 
+NATIVE_RUNNERS = {"org.geminert6.cut.NativeQualification", "org.geminert6.cut.HighProfileNativeQualification"}
+
+def validate_instrumentation(xml):
+    starts=list(re.finditer(r"(?m)^([ \t]*)E: instrumentation\b[^\n]*$",xml))
+    require(len(starts)==len(NATIVE_RUNNERS),"qualification instrumentation runner count mismatch")
+    names=set()
+    for m in starts:
+        indentation=len(m.group(1));lines=[]
+        for line in xml[m.end():].splitlines():
+            if re.match(r"^\s*E:",line) and len(line)-len(line.lstrip())<=indentation:break
+            lines.append(line)
+        block="\n".join(lines)
+        name=re.findall(r'android:name\([^)]*\)="([^"]+)"',block)
+        target=re.findall(r'android:targetPackage\([^)]*\)="([^"]+)"',block)
+        require(len(name)==1 and name[0] in NATIVE_RUNNERS and name[0] not in names and target==["org.geminert6.cut"],
+                "qualification instrumentation runner/target mismatch")
+        names.add(name[0])
+    require(names==NATIVE_RUNNERS,"required R0 and high-profile runners differ")
+    return names
+
+
 def actual(bt,app,test):
     results={}
     fps=[]
@@ -100,16 +121,14 @@ def actual(bt,app,test):
             else:
                 require("assets/silent.mp4" in names and "assets/tone.mp4" in names and "assets/tone-reference.pcm" in names,"synthetic qualification media missing")
                 xml=checked([bt/"aapt2","dump","xmltree",p,"--file","AndroidManifest.xml"])
-                require(len(re.findall(r"^\s*E: instrumentation\b",xml,re.M))==1 and
-                        re.search(r'android:name\([^)]*\)="org\.geminert6\.cut\.NativeQualification"',xml) is not None and
-                        re.search(r'android:targetPackage\([^)]*\)="org\.geminert6\.cut"',xml) is not None,
-                        "qualification instrumentation runner/target mismatch")
+                validate_instrumentation(xml)
     require(fps[0]==fps[1],"app/test QA signer differs")
     return {"appSha256":sha(app),"testSha256":sha(test),"sameDisposableSigner":True,
             "signatureSchemes":["v2","v3"],"minSdk":28,"targetSdk":36,
             "appAbis":["arm64-v8a","x86_64"],"nativeLoadAlignmentAtLeast16384":True,
             "zipAlignmentVerified":True,"noDeclaredAppOrTestPermissions":True,
-            "instrumentationRunner":"org.geminert6.cut.qualification/org.geminert6.cut.NativeQualification"}
+            "instrumentationRunner":"org.geminert6.cut.qualification/org.geminert6.cut.NativeQualification",
+            "highProfileInstrumentationRunner":"org.geminert6.cut.qualification/org.geminert6.cut.HighProfileNativeQualification"}
 
 
 def main():

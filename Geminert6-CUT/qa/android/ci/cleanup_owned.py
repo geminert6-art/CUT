@@ -76,7 +76,13 @@ def finish_summary(path,status):
     data=json.loads(path.read_text(encoding="utf-8"))
     require(isinstance(data,dict) and type(data.get("passed")) is bool and "cleanup" not in data)
     data["cleanup"]=status
-    if status=="failed":data["passed"]=False
+    if status=="failed":
+        data["passed"]=False
+        # R0 has no per-profile fields. The separate high-profile report must
+        # also retract its qualification flags if private cleanup fails.
+        gate=data.get("qualification")
+        if isinstance(gate,dict) and "720p30Qualified" in gate and "2160p240Qualified" in gate:
+            gate["720p30Qualified"]=False;gate["2160p240Qualified"]=False;gate["passed"]=False
     temp=path.with_name(".summary-cleanup.pending")
     made=False
     try:

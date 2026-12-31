@@ -5,6 +5,12 @@
 set -euo pipefail
 umask 077
 HERE="$(cd -- "$(dirname -- "$0")" && pwd)"
+MODE="${CUT_QA_MODE:-r0}"
+case "$MODE" in
+ r0) RUNNER=org.geminert6.cut.qualification/org.geminert6.cut.NativeQualification ;;
+ high-profile) RUNNER=org.geminert6.cut.qualification/org.geminert6.cut.HighProfileNativeQualification ;;
+ *) echo 'Unrecognized fixed Android runner mode.' >&2;exit 1 ;;
+esac
 : "${CUT_QA_ADB:?Provide absolute adb executable}"
 : "${CUT_QA_SERIAL:?Provide explicit disposable emulator serial}"
 : "${CUT_QA_APP:?Provide exact matched signed QA app APK}"
@@ -75,7 +81,7 @@ done_stage
 stage runner-registration
 status=0
 adb shell pm list instrumentation org.geminert6.cut >"$LOGDIR/registered" 2>&1 || status=$?
-if ((status!=0)) || ! tr -d '\r' <"$LOGDIR/registered" | grep -Fxq 'instrumentation:org.geminert6.cut.qualification/org.geminert6.cut.NativeQualification (target=org.geminert6.cut)';then
+if ((status!=0)) || ! tr -d '\r' <"$LOGDIR/registered" | grep -Fxq "instrumentation:$RUNNER (target=org.geminert6.cut)";then
   # Report only a fixed classification for the absent expected registration.
   printf '%s\n' 'instrumentation registration missing' >"$LOGDIR/registration-result"
   diagnose "$status" "$LOGDIR/registration-result"
@@ -84,22 +90,42 @@ fi
 done_stage
 stage capture-instrumentation
 set +e
-timeout 600 "$CUT_QA_ADB" -s "$CUT_QA_SERIAL" shell am instrument -w -r --no-test-api-access org.geminert6.cut.qualification/org.geminert6.cut.NativeQualification > "$LOGDIR/instrumentation" 2>&1
+timeout 600 "$CUT_QA_ADB" -s "$CUT_QA_SERIAL" shell am instrument -w -r --no-test-api-access "$RUNNER" > "$LOGDIR/instrumentation" 2>&1
 rc=$?
 set -e
 # The capture step records completion of output collection, not test success.
 done_stage
+record_identity(){
+  python3 - "$SDK" "$CUT_QA_APP_SHA256" "$CUT_QA_TEST_SHA256" "$CUT_QA_REPORT" "$MODE" <<'PY2'
+import json, pathlib, sys
+sdk,app,test,path,mode=sys.argv[1:];p=pathlib.Path(path)/'identity.json'
+data={'androidApi':int(sdk),'appSha256':app,'testSha256':test,'scope':'explicit disposable emulator install and instrumentation only'}
+if mode=='high-profile':
+    data['mode']='high-profile';data['postApkShaVerified']=True
+with p.open('x') as f:f.write(json.dumps(data,sort_keys=True,indent=2)+'\n')
+PY2
+}
 stage native-result
-python3 "$HERE/qualification_summary.py" --log "$LOGDIR/instrumentation" --exit-code "$rc" --out "$CUT_QA_REPORT/qualification.json"
+if [[ "$MODE" == high-profile ]];then
+  status=0
+  python3 "$HERE/high_profile_summary.py" --log "$LOGDIR/instrumentation" --exit-code "$rc" --out "$CUT_QA_REPORT/qualification.json" || status=$?
+  # For an actual unsupported/failed result, independently check the exact
+  # installed pair digests and record identity before returning nonzero. The
+  # native-result trace still fails and later phases are not marked passed.
+  if ((status!=0));then
+    check_sha "$CUT_QA_APP" "$CUT_QA_APP_SHA256"
+    check_sha "$CUT_QA_TEST" "$CUT_QA_TEST_SHA256"
+    record_identity
+    exit "$status"
+  fi
+else
+  python3 "$HERE/qualification_summary.py" --log "$LOGDIR/instrumentation" --exit-code "$rc" --out "$CUT_QA_REPORT/qualification.json"
+fi
 done_stage
 stage post-apk-sha
 check_sha "$CUT_QA_APP" "$CUT_QA_APP_SHA256"
 check_sha "$CUT_QA_TEST" "$CUT_QA_TEST_SHA256"
 done_stage
 stage record-identity
-python3 - "$SDK" "$CUT_QA_APP_SHA256" "$CUT_QA_TEST_SHA256" "$CUT_QA_REPORT" <<'PY2'
-import json, pathlib, sys
-sdk,app,test,path=sys.argv[1:];p=pathlib.Path(path)/'identity.json'
-p.write_text(json.dumps({'androidApi':int(sdk),'appSha256':app,'testSha256':test,'scope':'explicit disposable emulator install and instrumentation only'},sort_keys=True,indent=2)+'\n')
-PY2
+record_identity
 done_stage

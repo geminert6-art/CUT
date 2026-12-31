@@ -126,7 +126,7 @@ func PreviewProgramFrame(ctx context.Context, t DirectTools, d timeline2.Documen
 	if e != nil {
 		return nil, e
 	}
-	plan, e := d.PrepareAnimatedComposition()
+	plan, e := d.PrepareTransitionComposition()
 	if e != nil {
 		return nil, e
 	}
@@ -146,9 +146,11 @@ func PreviewProgramFrame(ctx context.Context, t DirectTools, d timeline2.Documen
 	// Validate the entire overlap/event schedule before any active frame is
 	// returned; unsupported transitions must never appear as hard cuts.
 	var stack []int
-	e = p.VisitCompositionRuns(ctx, MaxProgramPreviewLayers, func(run timeline2.CompositionRun) error {
+	var transitions []timeline2.CompositionCrossfade
+	e = p.VisitTransitionCompositionRuns(ctx, MaxProgramPreviewLayers, func(run timeline2.CompositionRun) error {
 		if run.FirstFrame <= ordinal && ordinal < run.EndFrame {
 			stack = append([]int(nil), run.Visuals...)
+			transitions = append([]timeline2.CompositionCrossfade(nil), run.Crossfades...)
 		}
 		return nil
 	})
@@ -241,12 +243,13 @@ func PreviewProgramFrame(ctx context.Context, t DirectTools, d timeline2.Documen
 		prior[id] = info
 	}
 	canvas := make([]byte, p.Width*p.Height*3)
-	// One source raster plus one visible mapping, reused across all layers.
-	// Keep peak memory independent of project duration and number of clips.
+	// Normal layers reuse one raster and mapping; a crossfade group requires
+	// two live source rasters. Both remain bounded by the active layer cap.
 	q := &compositeCursor{ow: p.Width, oh: p.Height}
-	for _, l := range layers {
-		if e = ctx.Err(); e != nil {
-			return nil, e
+	second := &compositeCursor{ow: p.Width, oh: p.Height}
+	load := func(q *compositeCursor, l previewLayer) error {
+		if e := ctx.Err(); e != nil {
+			return e
 		}
 		n := l.video.Width * l.video.Height * 3
 		if cap(q.pix) < n {
@@ -257,13 +260,36 @@ func PreviewProgramFrame(ctx context.Context, t DirectTools, d timeline2.Documen
 		q.sw, q.sh = l.video.Width, l.video.Height
 		q.grade = l.grade
 		q.geometryReady = false
-		if e = q.pose(ctx, l.geometry, l.pipeline); e != nil {
+		if e := q.pose(ctx, l.geometry, l.pipeline); e != nil {
+			return e
+		}
+		return decodePreviewPixelFrame(ctx, t, l.record.Path, l.video.Stream, l.ordinal, q.pix)
+	}
+	groups := map[int]timeline2.CompositionCrossfade{}
+	for _, g := range transitions {
+		groups[g.FromVisual] = g
+	}
+	for i := 0; i < len(layers); i++ {
+		l := layers[i]
+		if e = load(q, l); e != nil {
 			return nil, e
 		}
-		if e = decodePreviewPixelFrame(ctx, t, l.record.Path, l.video.Stream, l.ordinal, q.pix); e != nil {
-			return nil, e
-		}
-		if e = q.paint(ctx, canvas, p.Width); e != nil {
+		if g, ok := groups[l.index]; ok {
+			if i+1 >= len(layers) || layers[i+1].index != g.ToVisual {
+				return nil, directFail("preview crossfade group differs")
+			}
+			i++
+			if e = load(second, layers[i]); e != nil {
+				return nil, e
+			}
+			weights, x := g.WeightsAt(ordinal)
+			if x != nil {
+				return nil, x
+			}
+			if e = paintCrossfade(ctx, q, second, canvas, p.Width, p.Height, weights); e != nil {
+				return nil, e
+			}
+		} else if e = q.paint(ctx, canvas, p.Width); e != nil {
 			return nil, e
 		}
 	}

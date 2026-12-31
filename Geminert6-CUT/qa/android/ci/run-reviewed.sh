@@ -20,6 +20,13 @@ grep -Eq '^ID=ubuntu$' /etc/os-release && grep -Eq '^VERSION_ID="24\.04"$' /etc/
 REPORT="$RUNNER_TEMP/cut-android-summary"
 [[ ! -e "$REPORT" && ! -L "$REPORT" ]] || fail 'Choose fresh runner report location.'
 mkdir -m 700 "$REPORT"
+MODE="${CUT_QA_MODE:-r0}"
+case "$MODE" in
+  r0) AGGREGATE=aggregate.py; export CUT_ANDROID_HIGH_FIXTURES=0 ;;
+  high-profile) AGGREGATE=aggregate_high.py; export CUT_ANDROID_HIGH_FIXTURES=1 ;;
+  *) fail 'Unrecognized fixed Android QA mode.' ;;
+esac
+export CUT_QA_MODE="$MODE"
 W="$(mktemp -d "$RUNNER_TEMP/cut-android-ci.XXXXXXXX")"
 ROWS="$W/results.tsv";touch "$ROWS"
 PHASE=source;ADB=;ADB_OWNED=false;EMUPID=;SERIAL=emulator-5584
@@ -48,7 +55,7 @@ cleanup(){
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/cleanup_owned.py" clear-modcache "$W" "$RUNNER_TEMP" || cleanup_ok=false
   report_exit=$rc
   if [[ "$cleanup_ok" != true ]];then report_exit=1;fi
-  PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/aggregate.py" --work "$W" --out "$REPORT/summary.json" --exit-code "$report_exit"
+  PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/$AGGREGATE" --work "$W" --out "$REPORT/summary.json" --exit-code "$report_exit"
   report_rc=$?
   # Remove only the exact private scratch directory, never other runner files.
   PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/cleanup_owned.py" remove-work "$W" "$RUNNER_TEMP" || cleanup_ok=false
@@ -138,6 +145,10 @@ for module in "$CUT/platform/android/bridge" "$CUT/bundle" "$SUITE"; do
   (cd "$module" && private_step 'Go module checksum verification' "$W/module.log" go mod verify)
 done
 private_step 'MediaContract/Go bridge host tests' "$W/host-tests.log" bash "$CUT/platform/android/tests/run-host.sh"
+if [[ "$MODE" == high-profile ]];then
+  private_step 'High-profile evidence parser unit tests' "$W/high-parser.log" python3 "$CUT/qa/android/test_high_profile.py"
+  private_step 'High-profile host-only clock and buffer checks' "$W/high-host.log" bash "$CUT/platform/android/tests/run-high-profile-host.sh"
+fi
 export CUT_ANDROID_WITH_TESTS=1 CUT_ANDROID_OUT="$W/build" CUT_ANDROID_TARGETS=android/arm64,android/amd64
 private_step 'Actual CUT Android APK and qualification APK build' "$W/build.log" bash "$CUT/platform/android/build.sh"
 [[ -s "$W/build/CUT-android-unsigned.apk" && -s "$W/build/CUT-android-qualification-unsigned.apk" ]] || fail 'Expected two actual unsigned APK build outputs.'
@@ -148,6 +159,9 @@ private_step 'Disposable matched signing and APK/ELF verification' "$W/sign.log"
 record sign passed
 PHASE=fixture-media
 private_step 'Actual embedded synthetic media frame grid/color/sample verification' "$W/fixture-media.log"   python3 "$CI/verify_fixture_media.py" --qualification-apk "$W/signed/test.apk" --out "$W/fixtures.json"
+if [[ "$MODE" == high-profile ]];then
+  private_step 'Independent actual high-profile synthetic fixture clocks and motion' "$W/high-fixture-media.log" python3 "$CI/verify_high_fixture.py" --qualification-apk "$W/signed/test.apk" --out "$W/high-fixtures.json"
+fi
 record fixture-media passed
 
 # Normal official Ubuntu runtime dependency repair only when the actual loader

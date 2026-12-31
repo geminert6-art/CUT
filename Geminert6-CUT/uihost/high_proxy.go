@@ -99,7 +99,7 @@ func (h *highWorkspace) prepareProxy(j *highImport, src timeline2.Source, pcm *s
 	path := filepath.Join(j.Stage, name)
 	asset := streammedia.DirectAsset{Path: filepath.Join(j.Stage, "original.mp4"), SHA256: sha, Bytes: j.Total}
 	if norm != nil {
-		asset = streammedia.DirectAsset{Path: filepath.Join(j.Stage, "normalized.wav"), SHA256: norm.SHA256, Bytes: norm.Bytes}
+		asset = streammedia.DirectAsset{Path: filepath.Join(j.Stage, normalizedName(src)), SHA256: norm.SHA256, Bytes: norm.Bytes}
 	}
 	ev, e := streammedia.BuildSourceProxy(ctx, streammedia.DirectTools{FFmpeg: h.tools.FFmpeg, FFprobe: h.tools.FFprobe}, asset, src, path, opts)
 	if e != nil {

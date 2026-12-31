@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -39,6 +40,10 @@ func TestLongMediaQualification(t *testing.T) {
 	default:
 		t.Fatal("choose exactly 60, 300, 600 or 900 fixture seconds")
 	}
+	canonicalOnly := os.Getenv("CUT_TEST_LONG_CANONICAL") == "1"
+	if sec == 900 && !canonicalOnly {
+		t.Fatal("900s fixture requires explicit CUT_TEST_LONG_CANONICAL=1")
+	}
 	cancelOnly := os.Getenv("CUT_TEST_LONG_CANCEL_ONLY") == "1"
 	if cancelOnly && sec != 60 {
 		t.Fatal("in-flight cancellation fixture is 60s")
@@ -57,8 +62,9 @@ func TestLongMediaQualification(t *testing.T) {
 	// Poll only our own test directory and our process tree. Values are sampled
 	// high-water marks, not guaranteed instantaneous peaks; RSS includes shared pages.
 	type peaks struct {
-		disk, rss uint64
-		children  int
+		disk, rss            uint64
+		children             int
+		duplicateSourceSpool bool
 	}
 	stop := make(chan struct{})
 	summary := make(chan peaks, 1)
@@ -74,6 +80,9 @@ func TestLongMediaQualification(t *testing.T) {
 				}
 				if i, e := x.Info(); e == nil && i.Mode().IsRegular() {
 					total += uint64(i.Size())
+					if strings.HasPrefix(x.Name(), "pcm-") && strings.HasSuffix(x.Name(), ".raw") {
+						pk.duplicateSourceSpool = true
+					}
 				}
 				return nil
 			})
@@ -81,7 +90,7 @@ func TestLongMediaQualification(t *testing.T) {
 			// This opt-in synthetic qualification shares a thin cloud
 			// volume with other workers. Cancel before any runaway fixture
 			// or private job can consume more than the measured budget.
-			if pk.disk > 700<<20 {
+			if pk.disk > 700<<20 || canonicalOnly && pk.duplicateSourceSpool {
 				cancel()
 			}
 			if runtime.GOOS == "linux" {
@@ -100,7 +109,10 @@ func TestLongMediaQualification(t *testing.T) {
 	defer func() {
 		close(stop)
 		pk := <-summary
-		t.Logf("sampled logical fixture+job peak %d bytes; sampled test-tree RSS %d bytes, max %d descendants observed (Linux, includes shared pages)", pk.disk, pk.rss, pk.children)
+		t.Logf("sampled logical fixture+job peak %d bytes; sampled test-tree RSS %d bytes, max %d descendants observed (Linux, includes shared pages); duplicate PCM source spool observed=%v; canonical-only=%v", pk.disk, pk.rss, pk.children, pk.duplicateSourceSpool, canonicalOnly)
+		if canonicalOnly && pk.duplicateSourceSpool {
+			t.Error("canonical-only qualification observed a duplicate source spool")
+		}
 		if pk.disk > 700<<20 {
 			t.Errorf("sampled logical qualification disk cap exceeded: %d", pk.disk)
 		}
@@ -132,7 +144,50 @@ func TestLongMediaQualification(t *testing.T) {
 	started := time.Now()
 	nFrames, nSamples := sec*30, sec*48000
 	run(ff, "-v", "error", "-nostdin", "-n", "-f", "lavfi", "-i", fmt.Sprintf("testsrc2=size=160x90:rate=30:duration=%d", sec), "-vf", "pad=1280:720:560:314:color=gray,setsar=1,format=yuv420p", "-frames:v", fmt.Sprint(nFrames), "-threads", "2", "-filter_threads", "1", "-c:v", "libx264", "-preset", "ultrafast", "-bf", "0", "-g", "60", "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv", "-color_range", "tv", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-video_track_timescale", "30000", vp)
-	run(ff, "-v", "error", "-nostdin", "-n", "-f", "lavfi", "-i", fmt.Sprintf("aevalsrc=0.10*sin(2*PI*353*t)|0.08*sin(2*PI*659*t):s=48000:d=%d", sec), "-threads", "1", "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", ap)
+	tone := fmt.Sprintf("aevalsrc=0.10*sin(2*PI*353*t)|0.08*sin(2*PI*659*t):s=48000:d=%d", sec)
+	if canonicalOnly {
+		// Author the fixed-layout header independently from the product
+		// writer; stream exactly N stereo sample pairs straight into the
+		// synthetic WAV (never create a second temporary PCM file).
+		n := nSamples * 4
+		header := make([]byte, 44)
+		copy(header[0:4], "RIFF")
+		binary.LittleEndian.PutUint32(header[4:8], uint32(n+36))
+		copy(header[8:12], "WAVE")
+		copy(header[12:16], "fmt ")
+		binary.LittleEndian.PutUint32(header[16:20], 16)
+		binary.LittleEndian.PutUint16(header[20:22], 1)
+		binary.LittleEndian.PutUint16(header[22:24], 2)
+		binary.LittleEndian.PutUint32(header[24:28], 48000)
+		binary.LittleEndian.PutUint32(header[28:32], 192000)
+		binary.LittleEndian.PutUint16(header[32:34], 4)
+		binary.LittleEndian.PutUint16(header[34:36], 16)
+		copy(header[36:40], "data")
+		binary.LittleEndian.PutUint32(header[40:44], uint32(n))
+		f, e := os.OpenFile(ap, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer f.Close()
+		if e = writeComplete(f, header); e != nil {
+			t.Fatal(e)
+		}
+		c := exec.CommandContext(ctx, ff, "-v", "error", "-nostdin", "-f", "lavfi", "-i", tone, "-threads", "1", "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1")
+		w := &cappedWriter{w: f, left: n}
+		var diag bytes.Buffer
+		c.Stdout, c.Stderr = w, &diag
+		if e = c.Run(); e != nil || w.n != n {
+			t.Fatalf("canonical synthetic PCM %d/%d: %v %.200s", w.n, n, e, diag.String())
+		}
+		if e = f.Sync(); e != nil {
+			t.Fatal(e)
+		}
+		if e = f.Close(); e != nil {
+			t.Fatal(e)
+		}
+	} else {
+		run(ff, "-v", "error", "-nostdin", "-n", "-f", "lavfi", "-i", tone, "-threads", "1", "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", ap)
+	}
 	assets := map[string]DirectAsset{recID(1): asset(vp), recID(2): asset(ap)}
 	v, e := DiscoverDirectVideo(ctx, fp, vp, nFrames)
 	if e != nil {
@@ -155,6 +210,22 @@ func TestLongMediaQualification(t *testing.T) {
 			return func() { reserved = 0; releases++ }, nil
 		}, OnOrphan: func(*DirectResult) { t.Error("orphan private job") }},
 		MaxPCMSpoolBytes: 2 * nSamples * 4, MaxPCMDecodeSamples: 7 * nSamples, MuxReserveBytes: MinAVMuxReserve}
+	if canonicalOnly {
+		opts.CanonicalPCMOnly = true
+		opts.MaxPCMSpoolBytes = nSamples * 4
+		if assets[recID(2)].Bytes != nSamples*4+44 {
+			t.Fatal("canonical WAV size differs")
+		}
+		opts.Progress = func(phase string, _, _ int64) {
+			if phase == "verify-selected-audio" || phase == "splice-audio" {
+				paths, e := filepath.Glob(filepath.Join(jobs, "direct-av-*", "pcm-*.raw"))
+				if e != nil || len(paths) != 0 {
+					t.Error("canonical-only phase staged duplicate source", "phase", phase, e, paths)
+					cancel()
+				}
+			}
+		}
+	}
 	if sec > 300 {
 		if _, e := AdmitDirectAV(doc, opts); e == nil {
 			t.Fatal("legacy zero limit was silently raised")
@@ -164,6 +235,9 @@ func TestLongMediaQualification(t *testing.T) {
 	adm, e := AdmitDirectAV(doc, opts)
 	if e != nil {
 		t.Fatal(e)
+	}
+	if canonicalOnly && adm.PCMSpoolBytes != nSamples*4 {
+		t.Fatal("canonical admission reserved duplicate source PCM", adm.PCMSpoolBytes)
 	}
 	tools := DirectTools{FFmpeg: ff, FFprobe: fp}
 	reject := func(o DirectAVOptions) {
@@ -459,6 +533,20 @@ func TestFourHourDirectAVArithmeticAdmission(t *testing.T) {
 	x.MaxOutputBytes = 1 << 62
 	reject(x)
 	t.Logf("ARITHMETIC ONLY: 4h 4K240, %d editorial frames, %d audio samples, %d PCM bytes, %d frame-work, %d hypothetical reserved bytes, legacy default rejects", a.Plan.Frames, a.Plan.Samples, a.PCMSpoolBytes, a.VideoDecodeFrames, a.ReserveBytes)
+	canonical := o
+	canonical.CanonicalPCMOnly = true
+	canonical.MaxPCMSpoolBytes = samples * 4
+	v2, e := AdmitDirectAV(doc, canonical)
+	if e != nil || v2.PCMSpoolBytes != 2764800000 || v2.PCMDecodeSamples != a.PCMDecodeSamples || v2.ReserveBytes != a.ReserveBytes-samples*4 {
+		t.Fatal("four-hour canonical budget differs", v2, e)
+	}
+	x = canonical
+	x.MaxPCMSpoolBytes = v2.PCMSpoolBytes - 1
+	reject(x)
+	x = canonical
+	x.MaxPCMSpoolBytes = 512 << 20
+	reject(x)
+	t.Logf("ARITHMETIC ONLY: same 4h canonical-only admission halves copied/mixed PCM budget to %d bytes; %d hypothetical total reserved bytes, unchanged decode-work", v2.PCMSpoolBytes, v2.ReserveBytes)
 	// Exact legacy boundary: trimmed presentation is 300 seconds even if
 	// the immutable catalog's originals are four hours long. One more
 	// output frame is refused, and only explicit authorization can admit it.

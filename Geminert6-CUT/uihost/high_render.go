@@ -15,6 +15,12 @@ import (
 )
 
 const highRenderBytes int64 = 512 << 20
+const highMaxRenderFile int64 = 8 << 30
+
+// This host's ten-minute direct profile has an actual synthetic export gate.
+// Longer explicit arithmetic lives in streammedia and is not exposed by this
+// host until a longer qualification is complete.
+const highDirectSeconds int64 = 600
 
 type highRender struct {
 	Styled                                           *streammedia.DirectCaptionSpec
@@ -77,7 +83,47 @@ func (j *highRender) view() highRenderView {
 	return highRenderView{j.ID, j.RequestID, j.Workspace, j.Revision, j.State, j.Error, j.Phase, j.Completed, j.Total, j.Receipt}
 }
 func (h *highWorkspace) renderOpts(p *highProject, doc timeline2.Document) streammedia.DirectAVOptions {
-	return streammedia.DirectAVOptions{DirectOptions: streammedia.DirectOptions{JobRoot: filepath.Join(p.Dir, "jobs"), MaxAssetBytes: highMaxAsset, MaxSpoolBytes: highRenderBytes, MaxOutputBytes: highRenderBytes, MaxFrames: doc.Output.FrameRate.Numerator * 300, MaxClips: 64, MaxDecodedFrames: 1200000, Reserve: func(c context.Context, dir string, n int64) (func(), error) {
+	cap := highRenderBytes
+	var pcm int64
+	canonical := false
+	plan, e := doc.AudioMixPlan()
+	if e == nil && hasAudioClips(doc) {
+		canonical = true
+		pcm = plan.Samples * 4
+		seen := map[string]bool{}
+		for _, a := range plan.Audio {
+			if a.Muted || seen[a.AssetID] {
+				continue
+			}
+			seen[a.AssetID] = true
+			rec := p.Records[a.AssetID]
+			if rec == nil || rec.Receipt.Normalized == nil || rec.Receipt.Source.Audio == nil {
+				canonical = false
+			}
+		}
+		if !canonical {
+			for _, src := range doc.Sources {
+				if seen[src.AssetID] && src.Audio != nil {
+					pcm += src.Audio.DurationSamples * 4
+				}
+			}
+		}
+	}
+	if free, e := highFree(p.Dir); e == nil {
+		available := free - highReserveFloor - pcm - streammedia.StyledCaptionScratch
+		files := int64(2)
+		if hasAudioClips(doc) {
+			available -= streammedia.MinAVMuxReserve
+			files = 3
+		}
+		// A longer profile may use additional available local storage, not
+		// arbitrary RAM or an unchecked unlimited encoder. Reserve all files.
+		if doc.Duration.Numerator > 300*doc.Duration.Denominator {
+			cap = highMaxRenderFile
+		}
+		cap = max(1<<20, min(cap, available/files))
+	}
+	return streammedia.DirectAVOptions{DirectOptions: streammedia.DirectOptions{JobRoot: filepath.Join(p.Dir, "jobs"), MaxAssetBytes: highMaxAsset, MaxSpoolBytes: cap, MaxOutputBytes: cap, MaxFrames: doc.Output.FrameRate.Numerator * highDirectSeconds, MaxClips: 64, MaxDecodedFrames: 1200000, Reserve: func(c context.Context, dir string, n int64) (func(), error) {
 		if c.Err() != nil {
 			return nil, c.Err()
 		}
@@ -86,7 +132,7 @@ func (h *highWorkspace) renderOpts(p *highProject, doc timeline2.Document) strea
 			return nil, errors.New("Working storage unavailable")
 		}
 		return func() {}, nil
-	}, OnOrphan: func(r *streammedia.DirectResult) { /* retained private candidate, never published */ }}, MaxPCMSpoolBytes: 512 << 20, MaxPCMDecodeSamples: 4 * timeline2.MaxSamples, MuxReserveBytes: streammedia.MinAVMuxReserve}
+	}, OnOrphan: func(r *streammedia.DirectResult) { /* retained private candidate, never published */ }}, MaxPCMSpoolBytes: max(512<<20, pcm), MaxPCMDecodeSamples: 4 * timeline2.MaxSamples, MuxReserveBytes: streammedia.MinAVMuxReserve, MaxPresentationSamples: highDirectSeconds * 48000, CanonicalPCMOnly: canonical}
 }
 func (h *highWorkspace) compositeOpts(p *highProject, d timeline2.Document, styled *streammedia.DirectCaptionSpec) streammedia.DirectOptions {
 	o := h.renderOpts(p, d).DirectOptions
@@ -169,7 +215,7 @@ func (h *highWorkspace) startRender(w http.ResponseWriter, r *http.Request, o ma
 		fail(w, 400, "Invalid saved timeline")
 		return
 	}
-	if p.Frames < 1 || p.Frames > p.FrameRate.Numerator*300 || p.FrameRate.Denominator != 1 || !streammedia.QualifiedDirectRate(p.FrameRate.Numerator) {
+	if p.Frames < 1 || p.Frames > p.FrameRate.Numerator*highDirectSeconds || p.FrameRate.Denominator != 1 || !streammedia.QualifiedDirectRate(p.FrameRate.Numerator) {
 		fail(w, 400, "Current development output profile is bounded exact integer CFR")
 		return
 	}
@@ -275,7 +321,8 @@ func (h *highWorkspace) retire(v *highExport) {
 func (h *highWorkspace) runRender(j *highRender) {
 	defer h.wg.Done()
 	defer func() { h.mu.Lock(); j.Styled = nil; j.CaptionPin.TrackJSON = nil; h.mu.Unlock() }()
-	ctx, cancel := context.WithTimeout(j.Ctx, 20*time.Minute)
+	seconds := j.Doc.Duration.Numerator / j.Doc.Duration.Denominator
+	ctx, cancel := context.WithTimeout(j.Ctx, max(20*time.Minute, time.Duration(seconds*8)*time.Second))
 	defer cancel()
 	defer j.Cancel()
 	o := h.renderOpts(j.Project, j.Doc)
@@ -318,7 +365,7 @@ func (h *highWorkspace) runRender(j *highRender) {
 	var hash string
 	var info os.FileInfo
 	if e == nil && out != nil {
-		hash, info, e = highHash(ctx, out.Path, highRenderBytes)
+		hash, info, e = highHash(ctx, out.Path, highMaxRenderFile)
 		if e == nil && (hash != out.SHA256 || info.Size() != out.Bytes) {
 			e = errors.New("Render receipt mismatch")
 		}
@@ -387,7 +434,7 @@ func (h *highWorkspace) serveExport(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "Verified local render unavailable")
 		return
 	}
-	f, i, e := openOrdinary(v.result.Path, highRenderBytes)
+	f, i, e := openOrdinary(v.result.Path, highMaxRenderFile)
 	if e != nil || !highIdentity(i, v.info) {
 		if f != nil {
 			f.Close()

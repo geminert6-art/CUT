@@ -20,10 +20,11 @@ const highMaxProject int64 = 32 << 30
 const highReceiptFormat = "cut.high.source.2"
 
 type highNormalized struct {
-	SHA256            string `json:"sha256"`
-	Bytes             int64  `json:"bytes"`
-	OriginalCodec     string `json:"originalCodec"`
-	OriginalContainer string `json:"originalContainer"`
+	SHA256            string                       `json:"sha256"`
+	Bytes             int64                        `json:"bytes"`
+	OriginalCodec     string                       `json:"originalCodec"`
+	OriginalContainer string                       `json:"originalContainer"`
+	VideoProof        *streammedia.NormalizedVideo `json:"videoProof,omitempty"`
 }
 type highReceipt struct {
 	Format     string                   `json:"format"`
@@ -110,7 +111,7 @@ func (a *highRecord) available(s timeline2.Source) bool {
 		return false
 	}
 	if a.Receipt.Normalized != nil {
-		j, x := os.Lstat(filepath.Join(a.Dir, "normalized.wav"))
+		j, x := os.Lstat(filepath.Join(a.Dir, normalizedName(a.Receipt.Source)))
 		return x == nil && highIdentity(a.NormalizedInfo, j)
 	}
 	return true
@@ -155,12 +156,24 @@ func loadHighRecord(ctx context.Context, dir string, src timeline2.Source) (*hig
 	record := &highRecord{Receipt: r, Dir: dir, Info: i}
 	if r.Normalized != nil {
 		n := r.Normalized
-		if src.Audio == nil || src.Video != nil || r.PCM == nil || !hexDigest.MatchString(n.SHA256) || n.Bytes != r.PCM.Bytes+44 || n.Bytes > highMaxAsset || n.OriginalCodec == "" || n.OriginalContainer == "" {
+		if !hexDigest.MatchString(n.SHA256) || n.Bytes < 1 || n.Bytes > highMaxAsset || n.OriginalCodec == "" || n.OriginalContainer == "" {
 			return nil, errors.New("normalized receipt mismatch")
 		}
-		nh, ni, x := highHash(ctx, filepath.Join(dir, "normalized.wav"), highMaxAsset)
+		if src.Audio != nil {
+			if r.PCM == nil || n.VideoProof != nil || n.Bytes != r.PCM.Bytes+44 {
+				return nil, errors.New("normalized PCM receipt mismatch")
+			}
+		} else if src.Video != nil {
+			v := n.VideoProof
+			if v == nil || v.OriginalSHA256 != r.SHA256 || v.NormalizedSHA256 != n.SHA256 || v.Bytes != n.Bytes || v.OriginalCodec != n.OriginalCodec || v.OriginalContainer != n.OriginalContainer || !reflect.DeepEqual(v.Video, *src.Video) || v.SourceFrames != src.Video.FrameCount || !hexDigest.MatchString(v.SourceYUVSHA256) || !hexDigest.MatchString(v.DecodedYUVSHA256) || v.ComparedSamples < 1 {
+				return nil, errors.New("normalized video proof mismatch")
+			}
+		} else {
+			return nil, errors.New("normalized source missing")
+		}
+		nh, ni, x := highHash(ctx, filepath.Join(dir, normalizedName(src)), highMaxAsset)
 		if x != nil || nh != n.SHA256 || ni.Size() != n.Bytes {
-			return nil, errors.New("normalized audio changed")
+			return nil, errors.New("normalized derivative changed")
 		}
 		record.NormalizedInfo = ni
 	}
@@ -194,9 +207,16 @@ func (p *highProject) views(d timeline2.Document) []highSourceView {
 	return out
 }
 
+func normalizedName(s timeline2.Source) string {
+	if s.Video != nil {
+		return "normalized.mp4"
+	}
+	return "normalized.wav"
+}
+
 func (a *highRecord) renderAsset() streammedia.DirectAsset {
 	if a.Receipt.Normalized != nil {
-		return streammedia.DirectAsset{Path: filepath.Join(a.Dir, "normalized.wav"), SHA256: a.Receipt.Normalized.SHA256, Bytes: a.Receipt.Normalized.Bytes}
+		return streammedia.DirectAsset{Path: filepath.Join(a.Dir, normalizedName(a.Receipt.Source)), SHA256: a.Receipt.Normalized.SHA256, Bytes: a.Receipt.Normalized.Bytes}
 	}
 	return streammedia.DirectAsset{Path: filepath.Join(a.Dir, "original.mp4"), SHA256: a.Receipt.SHA256, Bytes: a.Receipt.Bytes}
 }

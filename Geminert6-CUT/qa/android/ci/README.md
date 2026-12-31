@@ -67,3 +67,19 @@ PYTHONDONTWRITEBYTECODE=1 python3 qa/android/ci/provision.py --check-lock
 PYTHONDONTWRITEBYTECODE=1 python3 qa/android/ci/test_ci.py
 PYTHONDONTWRITEBYTECODE=1 python3 qa/android/test_summary.py
 ```
+
+## Separate high-profile mode
+
+The primary R0 workflow remains unchanged in its required markers and invokes the original native runner by default. Its existing workflow ID and reviewed template now expose the explicit owner-dispatch input `qualification_mode` (default `r0`, alternate `high-profile`), so reviewed branch dispatch can select the high-profile mode using the existing workflow without relying on registration of the new convenience workflow. The reviewed provisioning, source archive verification, signer, owned KVM guest, fixture checks, cleanup and aggregate-only artifact handling are shared by the new owner-dispatched public `.github/workflows/android-high-profile-qualification.yml`. The APK structure gate now requires precisely the two named instrumentation components with the same target package, not an arbitrary instrumentation count or wildcard.
+
+With `CUT_QA_MODE=high-profile`, the runner additionally invokes `test_high_profile.py`, the candidate host clock/buffer tests, the explicit UHD fixture build and independent `verify_high_fixture.py`, the high-profile native instrumentation component, and `aggregate_high.py`. The old R0 fixture generation mode, native PASS-marker parser and R0 result contract stay in place. A missing/unsupported hardware pair is a nonpassing high-profile result; all case stages, final code, fixture motion/marker evidence, actual exact signed output pair and unchanged reviewed source must match. If the high test fails, it still attempts exact APK digest and guest identity recording before the failed native-result phase is finalized, so unsupported evidence can be attributable without pretending the gate passed. A failed private cleanup retracts both per-profile qualification flags as well as the overall high pass. No raw logs or temporary signed artifacts are published.
+
+Run the host regression suites locally without any remote actions:
+
+```
+PYTHONDONTWRITEBYTECODE=1 python3 qa/android/test_high_profile.py
+PYTHONDONTWRITEBYTECODE=1 python3 qa/android/test_summary.py
+PYTHONDONTWRITEBYTECODE=1 python3 qa/android/ci/test_ci.py
+```
+
+A standard reviewed cloud CI run is still outstanding. KVM acceleration alone is not hardware AVC encoder/decoder qualification, and an emulator trial is not a physical device certificate.

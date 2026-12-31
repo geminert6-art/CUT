@@ -83,23 +83,29 @@ type CompositionPlan struct {
 }
 
 func (d Document) PrepareComposition() (CompositionPlan, error) {
-	return d.prepareComposition(false, false)
+	return d.prepareComposition(false, false, false)
 }
 
 // PrepareAnimatedComposition opts in to per-frame layout. Consumers must call
 // PreparedLayer.AtFrame for every frame and budget dynamic visible pixels.
 func (d Document) PrepareAnimatedComposition() (CompositionPlan, error) {
-	return d.prepareComposition(true, false)
+	return d.prepareComposition(true, false, false)
 }
 
 // PrepareTransitionComposition explicitly opts into both per-frame motion
 // and crossfade groups. A renderer must use VisitTransitionCompositionRuns
 // and compose each paired group once over the lower track stack.
 func (d Document) PrepareTransitionComposition() (CompositionPlan, error) {
-	return d.prepareComposition(true, true)
+	return d.prepareComposition(true, true, false)
 }
 
-func (d Document) prepareComposition(allowMotion, allowTransitions bool) (CompositionPlan, error) {
+// PrepareStillComposition explicitly admits immutable raster holds, alongside
+// earlier motion and crossfade groups. Renderers must not decode them as video.
+func (d Document) PrepareStillComposition() (CompositionPlan, error) {
+	return d.prepareComposition(true, true, true)
+}
+
+func (d Document) prepareComposition(allowMotion, allowTransitions, allowStill bool) (CompositionPlan, error) {
 	p, err := d.Plan()
 	if err != nil {
 		return CompositionPlan{}, err
@@ -113,7 +119,13 @@ func (d Document) prepareComposition(allowMotion, allowTransitions bool) (Compos
 	}
 	layers := make([]PreparedLayer, 0, len(p.Visuals))
 	for _, s := range p.Visuals {
-		v := byID[s.AssetID].Video
+		if s.Still != nil && !allowStill {
+			return CompositionPlan{}, bad("this adapter has not enabled still-image rendering")
+		}
+		v, err := byID[s.AssetID].VisualDescriptor()
+		if err != nil {
+			return CompositionPlan{}, err
+		}
 		edit := s.VideoEdit()
 		var motion *motionLayout
 		if edit.Motion != nil {
@@ -134,7 +146,7 @@ func (d Document) prepareComposition(allowMotion, allowTransitions bool) (Compos
 		if err != nil {
 			return CompositionPlan{}, err
 		}
-		clocks, err := NewFrameMap(s, *v, p.FrameRate)
+		clocks, err := NewFrameMap(s, v, p.FrameRate)
 		if err != nil {
 			return CompositionPlan{}, err
 		}

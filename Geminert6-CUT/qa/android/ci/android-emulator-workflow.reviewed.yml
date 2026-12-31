@@ -3,6 +3,15 @@ name: CUT Android native emulator qualification
 # only for the owner-authorized public source repository.
 on:
   workflow_dispatch:
+    inputs:
+      qualification_mode:
+        description: Native qualification scope (R0 default; high-profile requires every hardware trial)
+        type: choice
+        required: true
+        default: r0
+        options:
+          - r0
+          - high-profile
 permissions:
   contents: read
 concurrency:
@@ -15,6 +24,7 @@ jobs:
     timeout-minutes: 95
     env:
       CUT_CI_PUBLIC: 'true'
+      CUT_QA_MODE: ${{ inputs.qualification_mode }}
       GOTOOLCHAIN: local
       GOWORK: 'off'
       PYTHONDONTWRITEBYTECODE: '1'
@@ -31,7 +41,7 @@ jobs:
         if: always() && !cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2, reviewed prior workflow pin
         with:
-          name: CUT-Android-native-emulator-summary
+          name: ${{ inputs.qualification_mode == 'high-profile' && 'CUT-Android-high-profile-summary' || 'CUT-Android-native-emulator-summary' }}
           path: ${{ runner.temp }}/cut-android-summary/summary.json
           if-no-files-found: error
           retention-days: 3

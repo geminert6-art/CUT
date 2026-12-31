@@ -165,6 +165,33 @@ jobs:
           tr -d '\r' < "$smoke/decoded.srt" > "$smoke/decoded-clean.srt"
           grep -Fxq 'CUT synthetic caption' "$smoke/decoded-clean.srt" || fail "decoded caption mismatch"
           echo "CUT required media tool and actual synthetic codec gate passed."
+      - name: Windows V2 candidate storage and software-render qualification
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: Geminert6-CUT
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:GOWORK = Join-Path (Get-Location).Path 'go.work'
+          $env:CUT_TEST_FFMPEG = (Get-Command ffmpeg.exe).Source
+          $env:CUT_TEST_FFPROBE = (Get-Command ffprobe.exe).Source
+          if (!(Test-Path -LiteralPath $env:CUT_TEST_FFMPEG) -or !(Test-Path -LiteralPath $env:CUT_TEST_FFPROBE)) { throw 'Native media fixture tools missing' }
+          $result = Join-Path $env:RUNNER_TEMP 'cut-v2-native-test-results.jsonl'
+          & go test -json -count=1 -race ./timeline2 ./uihost -run 'TestWindows(Journal|HighStorage|HighAsset)|TestHighPhysicalWindowsVolumeRoot|TestHighWindowsQuotaAccounting' > $result
+          if ($LASTEXITCODE -ne 0) { Get-Content -LiteralPath $result; throw 'Windows V2 storage or authenticated original gate failed' }
+          $required = @('TestWindowsJournalABIAndLexical','TestWindowsJournalNoReplacePrefixAndPrevalidation','TestWindowsJournalHardLinkAndRootReplacement','TestWindowsJournalActualProcessExitPrefix','TestWindowsHighStorageNativeQuotaMetadataAndReader','TestWindowsHighStorageIdentityAndPrivatePolicy','TestWindowsHighStorageProcessExit','TestWindowsHighAssetWholeDirectory','TestWindowsHighAssetRejectCorruptionAndOrphans','TestWindowsHighAssetProcessExit','TestWindowsHighAssetParentReplacement','TestWindowsHighAssetChunkIngress','TestWindowsHighStorageAuthenticatedCollection','TestWindowsHighAssetAuthenticatedOriginalImport')
+          $events = Get-Content -LiteralPath $result | ForEach-Object { $_ | ConvertFrom-Json }
+          foreach ($name in $required) {
+            if (!($events | Where-Object { $_.Action -eq 'pass' -and $_.Test -eq $name })) { throw "Missing actual required native test: $name" }
+          }
+          Write-Host 'Windows x64 V2 storage and read-only original import gates completed; native high-profile launcher remains disabled.'
+          $software = Join-Path $env:RUNNER_TEMP 'cut-v2-software-test-results.jsonl'
+          & go test -json -count=1 -race -timeout 15m ./streammedia -run 'TestActualCompositeStreamStyledProfiles|TestActualProgramPreviewMixedSourcesExactFrames|TestActualCompositeCrossfade|TestActualPCMInputWAV' > $software
+          if ($LASTEXITCODE -ne 0) { Get-Content -LiteralPath $software; throw 'Windows V2 software renderer proof failed' }
+          $softwareEvents = Get-Content -LiteralPath $software | ForEach-Object { $_ | ConvertFrom-Json }
+          foreach ($name in @('TestActualCompositeStreamStyledProfiles','TestActualProgramPreviewMixedSourcesExactFrames','TestActualCompositeCrossfade','TestActualPCMInputWAV')) {
+            if (!($softwareEvents | Where-Object { $_.Action -eq 'pass' -and $_.Test -eq $name })) { throw "Unobserved software renderer test: $name" }
+          }
+          Write-Host 'Windows software-rendered fixtures passed. This is not installed app, device GPU, or long-footage certification.'
       - name: Actual host, project and media regression with race checking
         shell: bash
         working-directory: Geminert6-CUT

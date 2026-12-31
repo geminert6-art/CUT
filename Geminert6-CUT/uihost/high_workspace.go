@@ -324,7 +324,7 @@ func (h *highWorkspace) current() (highState, error) {
 	renderProfile := ""
 	caps["edit"] = !h.highBusy()
 	caps["render"] = false
-	if h.native == nil && !h.highBusy() && p.Frames > 0 && p.FrameRate.Denominator == 1 && streammedia.QualifiedDirectRate(p.FrameRate.Numerator) && p.Frames <= p.FrameRate.Numerator*300 && h.tools.FFmpeg != "" && h.tools.FFprobe != "" {
+	if h.native == nil && !h.highBusy() && p.Frames > 0 && p.FrameRate.Denominator == 1 && streammedia.QualifiedDirectRate(p.FrameRate.Numerator) && p.Frames <= p.FrameRate.Numerator*highDirectSeconds && h.tools.FFmpeg != "" && h.tools.FFprobe != "" {
 		ready := true
 		for _, src := range d.Sources {
 			if !h.active.Records[src.AssetID].available(src) {

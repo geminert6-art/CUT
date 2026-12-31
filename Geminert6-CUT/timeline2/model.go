@@ -148,6 +148,7 @@ type Source struct {
 	AssetID string `json:"assetId"`
 	Video   *Video `json:"video,omitempty"`
 	Audio   *Audio `json:"audio,omitempty"`
+	Still   *Still `json:"still,omitempty"`
 }
 type VideoEdit struct {
 	Fit             string         `json:"fit"`
@@ -274,6 +275,9 @@ func sourceRange(v Video, c Clip) (int64, int64, error) {
 		return 0, 0, bad("trim outside source clock")
 	}
 	a, e := ceil(mul(c.Start, *v.FrameRate))
+	if v.Codec == "still" {
+		a, e = floor(mul(c.Start, *v.FrameRate))
+	}
 	if e != nil {
 		return 0, 0, e
 	}
