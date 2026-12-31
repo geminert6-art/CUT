@@ -27,16 +27,135 @@ jobs:
         with:
           go-version: '1.27.5'
           cache: false
+      # Provision only CI's disposable synthetic-test tools on the approved
+      # public, owner-dispatched runner. No application binary is redistributed.
+      - name: Provision Ubuntu media tools from signed Noble packages
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! sudo apt-get update -qq >/dev/null 2>&1 ||
+             ! sudo apt-get install -y --no-install-recommends ffmpeg >/dev/null 2>&1; then
+            echo "::error::CUT Ubuntu media package provisioning failed."
+            exit 1
+          fi
+          version="$(dpkg-query -W -f='${Version}' ffmpeg)"
+          case "$version" in
+            7:6.1.1-*) ;;
+            *) echo "::error::CUT Ubuntu FFmpeg package is outside the reviewed Noble version series."; exit 1 ;;
+          esac
+      - name: Provision Windows pinned Gyan FFmpeg release
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          try {
+            $root = Join-Path $env:RUNNER_TEMP 'cut-ffmpeg-7.1.1'
+            if (Test-Path -LiteralPath $root) { throw 'Unexpected existing staging directory' }
+            New-Item -ItemType Directory -Path $root | Out-Null
+            $zip = Join-Path $root 'ffmpeg.zip'
+            # Versioned publisher release; SHA-256 from Microsoft WinGet manifest.
+            $url = 'https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-full_build.zip'
+            & curl.exe --proto '=https' --tlsv1.2 --fail --silent --location --retry 3 --max-time 180 --output $zip $url
+            if ($LASTEXITCODE -ne 0) { throw 'Media archive download failed' }
+            $expected = 'D760E1B3574402ED18B4865851F87D87E73965A982E6453212DF8621FED1C508'
+            if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -cne $expected) { throw 'Media archive digest changed' }
+            Expand-Archive -LiteralPath $zip -DestinationPath $root
+            $bin = Join-Path $root 'ffmpeg-7.1.1-full_build\bin'
+            foreach ($name in @('ffmpeg.exe','ffprobe.exe')) {
+              if (!(Test-Path -LiteralPath (Join-Path $bin $name) -PathType Leaf)) { throw 'Expected media binary missing' }
+            }
+            $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          } catch {
+            Write-Host '::error::CUT Windows pinned media provisioning failed.'
+            exit 1
+          }
+      - name: Provision Apple Silicon versioned Homebrew media formula
+        if: matrix.os == 'macos-26'
+        shell: bash
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_ANALYTICS: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          set -euo pipefail
+          if ! brew install --formula ffmpeg@7 >/dev/null 2>&1; then
+            echo "::error::CUT Apple Silicon media formula provisioning failed."
+            exit 1
+          fi
+          bin="$(brew --prefix ffmpeg@7)/bin"
+          if [[ ! -x "$bin/ffmpeg" || ! -x "$bin/ffprobe" ]]; then
+            echo "::error::CUT Apple Silicon media formula binaries missing."
+            exit 1
+          fi
+          printf '%s\n' "$bin" >> "$GITHUB_PATH"
+      - name: Provision Intel macOS publisher-verified FFmpeg archives
+        if: matrix.os == 'macos-26-intel'
+        shell: bash
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::CUT Intel macOS pinned media provisioning failed."; exit 1; }
+          root="$(mktemp -d)" || fail
+          bin="$root/bin"
+          mkdir "$bin" || fail
+          # FFmpeg upstream links Evermeet for Intel static builds. Both exact
+          # ZIPs were validated by the publisher's detached signatures locally.
+          fetch() {
+            local name="$1" expected="$2" archive="$root/$1.zip" actual
+            curl --proto '=https' --tlsv1.2 --fail --silent --location --retry 3 --max-time 120 \
+              "https://evermeet.cx/pub/$name/$name-7.1.1.zip" -o "$archive" || fail
+            actual="$(shasum -a 256 "$archive" | awk '{print $1}')" || fail
+            [[ "$actual" == "$expected" ]] || fail
+            [[ "$(unzip -Z1 "$archive")" == "$name" ]] || fail
+            unzip -p "$archive" "$name" > "$bin/$name" || fail
+            chmod 755 "$bin/$name" || fail
+          }
+          fetch ffmpeg 8d7917c1cebd7a29e68c0a0a6cc4ecc3fe05c7fffed958636c7018b319afdda4
+          fetch ffprobe 5a0a77d5e0c689f7b577788e286dd46b2c6120babd14301cce7a79fcfd3f7d28
+          printf '%s\n' "$bin" >> "$GITHUB_PATH"
       - name: Require actual local media encoder and decoder
         shell: bash
         run: |
           set -euo pipefail
-          command -v ffmpeg
-          command -v ffprobe
-          ffmpeg -version | head -1 || true
-          ffprobe -version | head -1 || true
-          test "$(go env GOVERSION)" = go1.27.5
-          command -v node
+          fail() { echo "::error::CUT media preflight failed: $1"; exit 1; }
+          command -v ffmpeg >/dev/null || fail "ffmpeg unavailable"
+          command -v ffprobe >/dev/null || fail "ffprobe unavailable"
+          test "$(go env GOVERSION)" = go1.27.5 || fail "Go toolchain mismatch"
+          command -v node >/dev/null || fail "Node unavailable"
+          fv="$(ffmpeg -version 2>/dev/null)" || fail "ffmpeg cannot execute"
+          pv="$(ffprobe -version 2>/dev/null)" || fail "ffprobe cannot execute"
+          fv="${fv%%$'\n'*}"; pv="${pv%%$'\n'*}"
+          case "$RUNNER_OS:$RUNNER_ARCH" in
+            Linux:X64) version='6.1.1' ;;
+            Windows:X64|macOS:X64) version='7.1.1' ;;
+            macOS:ARM64) version='7.1.' ;;
+            *) fail "unexpected runner platform" ;;
+          esac
+          [[ "$fv" == "ffmpeg version $version"* && "$pv" == "ffprobe version $version"* ]] || fail "media tool version mismatch"
+          printf '%s\n%s\n' "$fv" "$pv"
+          smoke="$(mktemp -d)" || fail "cannot create synthetic staging"
+          trap 'rm -rf -- "$smoke"' EXIT
+          ffmpeg -hide_banner -encoders > "$smoke/encoders" 2>/dev/null || fail "cannot enumerate encoders"
+          for codec in libx264 aac mov_text libvpx-vp9 pcm_s16le flac mjpeg; do
+            awk -v name="$codec" '$2==name{found=1} END{exit !found}' "$smoke/encoders" || fail "required encoder missing"
+          done
+          printf '1\n00:00:00,000 --> 00:00:00,500\nCUT synthetic caption\n\n' > "$smoke/cue.srt"
+          ffmpeg -hide_banner -loglevel error -nostdin -n \
+            -f lavfi -i 'color=c=gray:s=64x64:r=30:d=1' -f lavfi -i 'anullsrc=r=48000:cl=stereo' \
+            -i "$smoke/cue.srt" -map 0:v:0 -map 1:a:0 -map 2:s:0 -t 1 \
+            -c:v libx264 -pix_fmt yuv420p -c:a aac -c:s mov_text -movflags +faststart "$smoke/proof.mp4" \
+            >/dev/null 2>&1 || fail "actual H.264/AAC/caption encoding"
+          ffprobe -v error -show_entries stream=codec_name -of csv=p=0 "$smoke/proof.mp4" \
+            > "$smoke/streams" 2>/dev/null || fail "actual encoded stream probe"
+          [[ "$(tr -d '\r' < "$smoke/streams")" == $'h264\naac\nmov_text' ]] || fail "unexpected encoded stream layout"
+          ffmpeg -hide_banner -loglevel error -nostdin -i "$smoke/proof.mp4" -map 0:v:0 -map 0:a:0 -f null - \
+            >/dev/null 2>&1 || fail "actual video/audio decode"
+          ffmpeg -hide_banner -loglevel error -nostdin -i "$smoke/proof.mp4" -map 0:s:0 -f srt - \
+            > "$smoke/decoded.srt" 2>/dev/null || fail "actual caption decode"
+          tr -d '\r' < "$smoke/decoded.srt" > "$smoke/decoded-clean.srt"
+          grep -Fxq 'CUT synthetic caption' "$smoke/decoded-clean.srt" || fail "decoded caption mismatch"
+          echo "CUT required media tool and actual synthetic codec gate passed."
       - name: Actual host, project and media regression with race checking
         shell: bash
         working-directory: Geminert6-CUT
