@@ -2,10 +2,16 @@
 """Pure local recipe/evidence regression tests; no network, adb, or emulator."""
 from __future__ import annotations
 import hashlib
+import io
+import os
+from contextlib import redirect_stdout
 import json
 import pathlib
 import tempfile
 import unittest
+from unittest import mock
+
+import provision
 
 from aggregate import aggregate,approved_signing,CHECKS,PHASES,observed_gate
 from verify_fixture_media import verify_video,verify_audio
@@ -13,6 +19,79 @@ from provision import read_lock, LOCK
 from verify_apks import signer,validate_badging,validate_permissions
 from source_manifest import build
 from loader_packages import packages
+
+
+class ToolProvisionTest(unittest.TestCase):
+    def test_public_tool_trace_never_copies_arbitrary_failure_text(self):
+        with tempfile.TemporaryDirectory() as t:
+            p=pathlib.Path(t)/"trace";p.touch();trace=provision.Trace(p)
+            with trace.step("lock"):pass
+            secret="SYNTHETIC-PRIVATE-EXCEPTION"
+            with self.assertRaises(RuntimeError):
+                with trace.step("go-download"):raise RuntimeError(secret)
+            out=io.StringIO()
+            with redirect_stdout(out):self.assertTrue(provision.show_trace(p))
+            self.assertEqual(out.getvalue().splitlines(),[
+                "Android tooling: lock started","Android tooling: lock passed",
+                "Android tooling: go-download started","Android tooling: go-download failed"])
+            for malformed in (secret,"lock passed","lock started\nlock started","lock started\nlock failed\ngo-download started", "lock started\n"+secret,"x"*8193):
+                p.write_text(malformed)
+                out=io.StringIO()
+                with redirect_stdout(out):self.assertFalse(provision.show_trace(p))
+                self.assertEqual(out.getvalue(),"Android tooling: bounded diagnostics unavailable\n")
+            p.write_text("lock started\n")
+            with redirect_stdout(io.StringIO()):self.assertTrue(provision.show_trace(p))
+
+    def test_missing_fixture_dependency_only_signed_ubuntu_package(self):
+        # Pure local simulation: no sudo, apt, network, guest, external package
+        # or real repository write occurs in this test.
+        with tempfile.TemporaryDirectory() as t:
+            root=pathlib.Path(t);p=root/"trace";p.touch();trace=provision.Trace(p)
+            calls=[];installed=False
+            real_is_file=pathlib.Path.is_file
+            real_access=os.access
+            fixture_paths={"/usr/bin/ffmpeg","/usr/bin/ffprobe"}
+            def fake_is_file(path):
+                if str(path) in fixture_paths:return installed
+                if str(path)=="/usr/share/keyrings/ubuntu-archive-keyring.gpg":return True
+                return real_is_file(path)
+            def fake_access(path,mode):
+                return installed if str(path) in fixture_paths else real_access(path,mode)
+            def fake_command(args,**kwargs):
+                nonlocal installed
+                calls.append(args)
+                if args[:3]==["sudo","-n","apt-get"]:
+                    if args[-1]=="update":return ""
+                    self.assertEqual(args[-5:],["install","-y","--no-install-recommends","--no-remove","ffmpeg"])
+                    installed=True;return ""
+                if args[0]=="/usr/bin/dpkg-query":return "ffmpeg: /usr/bin/ffmpeg\nffmpeg: /usr/bin/ffprobe\n"
+                if args==["/usr/bin/ffmpeg","-version"]:return "ffmpeg version 6.1.1-3ubuntu5 Copyright\n"
+                if args==["/usr/bin/ffprobe","-version"]:return "ffprobe version 6.1.1-3ubuntu5 Copyright\n"
+                if args==["/usr/bin/ffmpeg","-hide_banner","-encoders"]:return " V....D libx264 test\n A....D aac test\n"
+                self.fail("Unexpected simulated tool command")
+            with mock.patch.object(provision,"hosted_guard",return_value=True), mock.patch.object(pathlib.Path,"is_file",fake_is_file), mock.patch.object(os,"access",fake_access), mock.patch.object(provision,"command",side_effect=fake_command):
+                self.assertEqual(provision.fixture_package(root,trace),"6.1.1-3ubuntu5")
+            apt=[a for a in calls if a[:3]==["sudo","-n","apt-get"]]
+            self.assertEqual(len(apt),2)
+            self.assertEqual((root/"fixture-ubuntu.list").read_text(),provision.UBUNTU_FIXTURE_SOURCES)
+            for row in provision.UBUNTU_FIXTURE_SOURCES.splitlines():
+                self.assertIn("signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg",row)
+                self.assertIn(row.split()[3],("https://archive.ubuntu.com/ubuntu","https://security.ubuntu.com/ubuntu"))
+            for a in apt:
+                for option in ("APT::Get::AllowUnauthenticated=false","Acquire::AllowInsecureRepositories=false","Acquire::AllowDowngradeToInsecureRepositories=false","Dir::Etc::sourceparts=-"):
+                    self.assertIn(option,a)
+            self.assertEqual(os.readlink(root/"fixture-bin/ffmpeg"),"/usr/bin/ffmpeg")
+            self.assertEqual(os.readlink(root/"fixture-bin/ffprobe"),"/usr/bin/ffprobe")
+            with redirect_stdout(io.StringIO()):self.assertTrue(provision.show_trace(p))
+
+    def test_fixture_guard_refuses_before_any_command(self):
+        with tempfile.TemporaryDirectory() as t:
+            root=pathlib.Path(t);p=root/"trace";p.touch();trace=provision.Trace(p)
+            with mock.patch.object(provision,"hosted_guard",return_value=False), mock.patch.object(provision,"command") as command:
+                with self.assertRaises(RuntimeError):provision.fixture_package(root,trace)
+                command.assert_not_called()
+            self.assertFalse((root/"fixture-ubuntu.list").exists())
+            self.assertEqual(p.read_text(),"fixture-presence started\nfixture-presence failed\n")
 
 class GateTest(unittest.TestCase):
     def setUp(self):

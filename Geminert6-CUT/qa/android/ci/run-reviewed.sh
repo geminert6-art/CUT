@@ -103,12 +103,17 @@ export GOFLAGS=-buildvcs=false
 # after verification/extract (provision.py); insufficient disk is a failure.
 free_kb="$(df -Pk "$W" | awk 'END{print $4}')"
 [[ "$free_kb" =~ ^[0-9]+$ ]] && (( free_kb >= 9*1024*1024 )) || fail 'Insufficient free space for pinned build/emulator; no paid or destructive fallback.'
-private_step 'Pinned Android tool provisioning' "$W/provision.log" python3 "$CI/provision.py" --root "$W/tools" --report "$W/tools.json"
+tool_rc=0
+python3 "$CI/provision.py" --root "$W/tools" --report "$W/tools.json" --diagnostics "$W/tool-steps" >"$W/provision.log" 2>&1 || tool_rc=$?
+# Share only separately recorded literal phase names/outcomes, never raw logs.
+python3 "$CI/provision.py" --show-diagnostics "$W/tool-steps" || fail 'Tool provisioning diagnostic trace unavailable.'
+((tool_rc==0)) || fail 'Pinned Android tool provisioning failed. Raw development output is not published.'
 export JAVA_HOME="$W/tools/jdk" ANDROID_HOME="$W/tools/android-sdk"
 export ANDROID_SDK_ROOT="$ANDROID_HOME" ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
 export ANDROID_BUILD_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
 export GOPATH="$W/tools/gopath" GOCACHE="$W/tools/gocache"
-export PATH="$W/tools/go/bin:$GOPATH/bin:$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
+export PATH="$W/tools/fixture-bin:$W/tools/go/bin:$GOPATH/bin:$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
+[[ "$(command -v ffmpeg)" == "$W/tools/fixture-bin/ffmpeg" && "$(command -v ffprobe)" == "$W/tools/fixture-bin/ffprobe" ]] || fail 'Verified fixture binaries not active.'
 [[ "$(go env GOVERSION)" == go1.27.5 ]] || fail 'Pinned Go version not active.'
 record tools passed
 

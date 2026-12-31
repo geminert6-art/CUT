@@ -33,11 +33,45 @@ pathlib.Path(sys.argv[2]).write_text(json.dumps(files,sort_keys=True))
 PY
 record source passed
 phase=tools
-[[ "$(go env GOVERSION)" = go1.27.5 ]];command -v ffmpeg >/dev/null;command -v ffprobe >/dev/null
-xcodebuild -version >/dev/null;xcrun --sdk iphonesimulator --show-sdk-version >/dev/null;xcrun --sdk iphoneos --show-sdk-version >/dev/null
+# Fixed-name prerequisite diagnostics only; no raw package, SDK, or compiler
+# output escapes the private scratch directory into public runner logs.
+tool_check(){
+ local name="$1";shift
+ echo "tools/$name: checking"
+ if "$@" > "$W/tool-$name.log" 2>&1;then echo "tools/$name: passed"
+ else echo "tools/$name: failed";return 1;fi
+}
+pinned_go(){ [[ "$(go env GOVERSION)" = go1.27.5 ]]; }
+media_tools_usable(){
+ command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null || return 1
+ ffmpeg -hide_banner -encoders > "$W/ffmpeg-encoders.log" 2>&1 || return 1
+ grep -Eq '[[:space:]]libx264[[:space:]]' "$W/ffmpeg-encoders.log" &&
+ grep -Eq '[[:space:]]aac[[:space:]]' "$W/ffmpeg-encoders.log" &&
+ ffprobe -version > "$W/ffprobe-version.log" 2>&1
+}
+prepare_media_tools(){
+ # macos-26 runner images do not list FFmpeg. Install only the development
+ # fixture generator if the existing tools cannot satisfy the codec check.
+ if media_tools_usable;then return 0;fi
+ command -v brew >/dev/null || return 1
+ HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ANALYTICS=1 HOMEBREW_NO_INSTALL_CLEANUP=1 \
+  brew install --formula ffmpeg@8 > "$W/ffmpeg-install.log" 2>&1 || return 1
+ local prefix
+ prefix="$(brew --prefix ffmpeg@8)" || return 1
+ [[ -x "$prefix/bin/ffmpeg" && -x "$prefix/bin/ffprobe" ]] || return 1
+ export PATH="$prefix/bin:$PATH"
+ media_tools_usable
+}
+tool_check go-version pinned_go
+tool_check fixture-tools prepare_media_tools
+tool_check xcode xcodebuild -version
+tool_check simulator-sdk xcrun --sdk iphonesimulator --show-sdk-version
+tool_check device-sdk xcrun --sdk iphoneos --show-sdk-version
 export GOPATH="$W/gopath" GOCACHE="$W/gocache" PATH="$W/gopath/bin:$PATH" GOENV=off
 pin=v0.0.0-20261210021432-8278c22f72ca
-go install golang.org/x/mobile/cmd/gomobile@"$pin" golang.org/x/mobile/cmd/gobind@"$pin" > "$W/tools.log" 2>&1
+tool_check gomobile-install go install golang.org/x/mobile/cmd/gomobile@"$pin" golang.org/x/mobile/cmd/gobind@"$pin"
+tool_check gomobile command -v gomobile
+tool_check gobind command -v gobind
 record tools passed
 phase=simulator
 # Select supported already-installed runtime/type then create fresh own guest.
