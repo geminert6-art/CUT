@@ -3,6 +3,7 @@ package streammedia
 import (
 	"context"
 	"fmt"
+	"github.com/geminert6-art/cut/colorlut"
 	"github.com/geminert6-art/cut/timeline"
 	"github.com/geminert6-art/cut/timeline2"
 	"io"
@@ -20,6 +21,7 @@ const (
 )
 
 type CompositeAdmission struct {
+	grades                                                   map[int]*colorlut.Grade
 	Composition                                              timeline2.CompositionPlan
 	ReferenceBytes, ReservedBytes, DecodeFrames, LayerPixels int64
 	SourceIDs                                                []string
@@ -42,7 +44,7 @@ func AdmitCompositeVideo(d timeline2.Document, o DirectOptions) (CompositeAdmiss
 			return a, directFail("composition cannot discard audio edits, including muted clips")
 		}
 	}
-	p, err := d.PrepareComposition()
+	p, err := d.PrepareAnimatedComposition()
 	if err != nil {
 		return a, err
 	}
@@ -87,7 +89,21 @@ func AdmitCompositeVideo(d timeline2.Document, o DirectOptions) (CompositeAdmiss
 		return CompositeAdmission{}, directFail("RGB verification reference exceeds spool budget")
 	}
 	seen := map[string]bool{}
+	a.grades = map[int]*colorlut.Grade{}
 	for i, x := range s.Visuals {
+		if ref := x.VideoEdit().LUT; ref != nil {
+			l := o.LUTs[ref.TransformSHA256]
+			if l == nil || l.Verify(ref.SourceSHA256, ref.TransformSHA256) != nil || l.Info().Format != ref.Format || l.Info().OutputBits != ref.OutputBits {
+				return CompositeAdmission{}, directFail("verified clip LUT unavailable or changed")
+			}
+			g, e := l.Grade(ref.IntensityPermille)
+			if e != nil {
+				return CompositeAdmission{}, e
+			}
+			if ref.IntensityPermille > 0 {
+				a.grades[i] = g
+			}
+		}
 		v := byID[x.AssetID]
 		// The decoder may scan full original even when a filter trims it.
 		a.DecodeFrames += v.FrameCount
@@ -100,7 +116,13 @@ func AdmitCompositeVideo(d timeline2.Document, o DirectOptions) (CompositeAdmiss
 			return CompositeAdmission{}, directFail("composition source decode-work budget exceeded")
 		}
 		vis := p.Layers[i].Geometry.Visible
-		a.LayerPixels += int64(vis.Width) * int64(vis.Height) * (x.OutputEndFrame - x.OutputFirstFrame)
+		pixels := int64(vis.Width) * int64(vis.Height)
+		if p.Layers[i].HasMotion() {
+			// The first pose does not bound later scale/position. Conservatively
+			// reserve the whole canvas for each animated displayed frame.
+			pixels = int64(s.Width) * int64(s.Height)
+		}
+		a.LayerPixels += pixels * (x.OutputEndFrame - x.OutputFirstFrame)
 		if a.LayerPixels > MaxCompositeLayerPixels {
 			return CompositeAdmission{}, directFail("software composition exceeds bounded visible pixel-work limit")
 		}
@@ -121,27 +143,47 @@ type compositeCursor struct {
 	geometry                 timeline2.LayerGeometry
 	pixels                   timeline2.PixelPipeline
 	opaqueUngraded, identity bool
+	geometryReady            bool
+	grade                    *colorlut.Grade
+	sw, sh, ow, oh           int
 }
 
-func openCompositeCursor(ctx context.Context, t DirectTools, s timeline2.VisualInterval, layer timeline2.PreparedLayer, v *timeline2.Video, path string, w, h int) (*compositeCursor, error) {
-	edit := s.VideoEdit()
-	q := &compositeCursor{index: s.SourceFirstFrame - 1, last: s.SourceEndFrame - 1, pix: make([]byte, v.Width*v.Height*3), geometry: layer.Geometry, pixels: layer.Pixels, opaqueUngraded: edit.Color == nil && edit.OpacityPermille == 1000}
-	g := layer.Geometry
-	q.identity = q.opaqueUngraded && g.QuarterTurns == 0 && g.Source == (timeline2.PixelRect{X: 0, Y: 0, Width: w, Height: h}) && g.Destination == g.Source && g.Visible == g.Destination && v.Width == w && v.Height == h
-	if !q.identity && edit.OpacityPermille != 0 {
-		q.mapping = make([]int32, g.Visible.Width*g.Visible.Height)
-		for y := 0; y < g.Visible.Height; y++ {
-			if err := ctx.Err(); err != nil {
-				return nil, err
-			}
-			for x := 0; x < g.Visible.Width; x++ {
-				sx, sy, ok := g.SourcePixel(g.Visible.X+x, g.Visible.Y+y)
-				if !ok || sx < 0 || sx >= v.Width || sy < 0 || sy >= v.Height {
-					return nil, directFail("composition geometry escaped coded raster")
+func (q *compositeCursor) pose(ctx context.Context, g timeline2.LayerGeometry, p timeline2.PixelPipeline) error {
+	opaque := p.OpaqueUngraded()
+	identity := q.grade == nil && opaque && g.QuarterTurns == 0 && g.Source == (timeline2.PixelRect{X: 0, Y: 0, Width: q.ow, Height: q.oh}) && g.Destination == g.Source && g.Visible == g.Destination && q.sw == q.ow && q.sh == q.oh
+	need := 0
+	if !identity && !p.Transparent() {
+		need = g.Visible.Width * g.Visible.Height
+	}
+	if !q.geometryReady || q.geometry != g || len(q.mapping) != need {
+		if cap(q.mapping) >= need {
+			q.mapping = q.mapping[:need]
+		} else {
+			q.mapping = make([]int32, need)
+		}
+		if need > 0 {
+			for y := 0; y < g.Visible.Height; y++ {
+				if err := ctx.Err(); err != nil {
+					return err
 				}
-				q.mapping[y*g.Visible.Width+x] = int32((sy*v.Width + sx) * 3)
+				for x := 0; x < g.Visible.Width; x++ {
+					sx, sy, ok := g.SourcePixel(g.Visible.X+x, g.Visible.Y+y)
+					if !ok || sx < 0 || sx >= q.sw || sy < 0 || sy >= q.sh {
+						return directFail("composition geometry escaped coded raster")
+					}
+					q.mapping[y*g.Visible.Width+x] = int32((sy*q.sw + sx) * 3)
+				}
 			}
 		}
+	}
+	q.geometry, q.pixels, q.opaqueUngraded, q.identity, q.geometryReady = g, p, opaque, identity, true
+	return nil
+}
+
+func openCompositeCursor(ctx context.Context, t DirectTools, s timeline2.VisualInterval, layer timeline2.PreparedLayer, v *timeline2.Video, path string, w, h int, grade *colorlut.Grade) (*compositeCursor, error) {
+	q := &compositeCursor{index: s.SourceFirstFrame - 1, last: s.SourceEndFrame - 1, pix: make([]byte, v.Width*v.Height*3), sw: v.Width, sh: v.Height, ow: w, oh: h, grade: grade}
+	if err := q.pose(ctx, layer.Geometry, layer.Pixels); err != nil {
+		return nil, err
 	}
 	filter := fmt.Sprintf("trim=start_frame=%d:end_frame=%d,scale=in_color_matrix=bt709:in_range=tv:out_range=pc,format=rgb24", s.SourceFirstFrame, s.SourceEndFrame)
 	var err error
@@ -193,10 +235,14 @@ func (q *compositeCursor) paint(ctx context.Context, dst []byte, w int) error {
 		for x := 0; x < r.Width; x++ {
 			from := int(q.mapping[y*r.Width+x])
 			to := base + x*3
-			if q.opaqueUngraded {
+			if q.opaqueUngraded && q.grade == nil {
 				copy(dst[to:to+3], q.pix[from:from+3])
 			} else {
-				out := q.pixels.Over(timeline2.RGB8{R: q.pix[from], G: q.pix[from+1], B: q.pix[from+2]}, timeline2.RGB8{R: dst[to], G: dst[to+1], B: dst[to+2]})
+				r, g, b := q.pix[from], q.pix[from+1], q.pix[from+2]
+				if q.grade != nil {
+					r, g, b = q.grade.RGB8(r, g, b)
+				}
+				out := q.pixels.Over(timeline2.RGB8{R: r, G: g, B: b}, timeline2.RGB8{R: dst[to], G: dst[to+1], B: dst[to+2]})
 				dst[to], dst[to+1], dst[to+2] = out.R, out.G, out.B
 			}
 		}
@@ -252,7 +298,7 @@ func writeCompositeReference(ctx context.Context, t DirectTools, a CompositeAdmi
 				continue
 			}
 			v := s.Visuals[i]
-			q, err := openCompositeCursor(ctx, t, v, p.Layers[i], sources[v.AssetID], records[v.AssetID].Path, s.Width, s.Height)
+			q, err := openCompositeCursor(ctx, t, v, p.Layers[i], sources[v.AssetID], records[v.AssetID].Path, s.Width, s.Height, a.grades[i])
 			if err != nil {
 				return err
 			}
@@ -271,6 +317,15 @@ func writeCompositeReference(ctx context.Context, t DirectTools, a CompositeAdmi
 				q := active[i]
 				if err = q.advance(ctx, src); err != nil {
 					return err
+				}
+				if p.Layers[i].HasMotion() {
+					g, pix, e := p.Layers[i].AtFrame(f)
+					if e != nil {
+						return e
+					}
+					if e = q.pose(ctx, g, pix); e != nil {
+						return e
+					}
 				}
 				if err = q.paint(ctx, canvas, s.Width); err != nil {
 					return err

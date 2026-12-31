@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/geminert6-art/cut/colorlut"
 	"github.com/geminert6-art/cut/timeline"
 	"github.com/geminert6-art/cut/timeline2"
 	"io"
@@ -31,6 +32,7 @@ type DirectOptions struct {
 	Progress                                                func(string, int64, int64)
 	OnOrphan                                                func(*DirectResult)
 	StyledCaptions                                          *DirectCaptionSpec
+	LUTs                                                    map[string]*colorlut.LUT
 }
 type DirectResult struct {
 	Path, SHA256  string

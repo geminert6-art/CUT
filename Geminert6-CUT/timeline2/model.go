@@ -155,14 +155,17 @@ type VideoEdit struct {
 	Crop            *CropEdit      `json:"crop,omitempty"`
 	Transform       *TransformEdit `json:"transform,omitempty"`
 	Color           *ColorEdit     `json:"color,omitempty"`
+	Motion          *MotionTrack   `json:"motion,omitempty"`
+	LUT             *LUTEdit       `json:"lut,omitempty"`
 }
 type AudioEdit struct {
-	Muted       bool   `json:"muted"`
-	GainMilliDB int    `json:"gainMilliDb"`
-	PanPermille int    `json:"panPermille"`
-	FadeIn      Time   `json:"fadeIn"`
-	FadeOut     Time   `json:"fadeOut"`
-	RateMode    string `json:"rateMode"`
+	Muted       bool         `json:"muted"`
+	GainMilliDB int          `json:"gainMilliDb"`
+	PanPermille int          `json:"panPermille"`
+	FadeIn      Time         `json:"fadeIn"`
+	FadeOut     Time         `json:"fadeOut"`
+	RateMode    string       `json:"rateMode"`
+	Spatial     *SpatialEdit `json:"spatial,omitempty"`
 }
 type Clip struct {
 	ID        string     `json:"id"`
@@ -171,6 +174,7 @@ type Clip struct {
 	Start     Time       `json:"start"`
 	End       Time       `json:"end"`
 	Speed     Time       `json:"speed"`
+	Ramp      *SpeedRamp `json:"ramp,omitempty"`
 	Enabled   bool       `json:"enabled"`
 	LinkGroup string     `json:"linkGroup,omitempty"`
 	Video     *VideoEdit `json:"video,omitempty"`

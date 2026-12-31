@@ -1,6 +1,6 @@
 # Static visual edits (cut.high.2)
 
-This is a **saved editing and composition-planning contract**, not a new encoded-output capability. The existing direct video and A/V adapters still reject visible edits, non-contiguous/multilayer visuals, mismatched clocks and geometry. Source proxies preview the source, not the composed result. There are no motion keyframes, transitions or HDR semantics in this contract.
+This is a **saved editing and composition-planning contract**, not a new encoded-output capability. The existing direct video and A/V adapters still reject visible edits, non-contiguous/multilayer visuals, mismatched clocks and geometry. Source proxies preview the source, not the composed result. The optional [motion contract](MOTION.md) adds frame-specific transforms, brightness and opacity through a separate renderer opt-in; no transition or HDR behavior is implied by the static contract.
 
 ## Authoring
 

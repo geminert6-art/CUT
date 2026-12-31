@@ -57,7 +57,10 @@ func (e VideoEdit) validateStatic() error {
 			return bad("invalid static video color")
 		}
 	}
-	return nil
+	if e.LUT != nil && !e.LUT.Valid() {
+		return bad("invalid pinned color LUT")
+	}
+	return e.validateMotionValues()
 }
 
 func (e VideoEdit) canonicalBlocks() bool {
@@ -69,6 +72,13 @@ func (e VideoEdit) canonicalBlocks() bool {
 // normalized detaches all three optional blocks. An omitted identity has the
 // same document bytes as the pre-effects format. Zero opacity is not identity.
 func (e VideoEdit) normalized() VideoEdit {
+	if e.LUT != nil {
+		l := *e.LUT
+		e.LUT = &l
+	}
+	if e.Motion != nil {
+		e.Motion = &MotionTrack{Keys: append([]MotionKey(nil), e.Motion.Keys...)}
+	}
 	if e.Crop != nil {
 		c := *e.Crop
 		e.Crop = nil
@@ -166,6 +176,9 @@ func floorHalf(n int) int {
 }
 
 func (e VideoEdit) Geometry(w, h, rotation, outW, outH int) (LayerGeometry, error) {
+	if e.Motion != nil {
+		return LayerGeometry{}, bad("evaluate motion before constructing raster geometry")
+	}
 	if err := e.validateStatic(); err != nil {
 		return LayerGeometry{}, err
 	}

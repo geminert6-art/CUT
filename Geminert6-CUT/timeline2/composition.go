@@ -16,6 +16,9 @@ type PixelPipeline struct {
 }
 
 func (e VideoEdit) PixelPipeline() (PixelPipeline, error) {
+	if e.Motion != nil {
+		return PixelPipeline{}, bad("evaluate motion before building a pixel pipeline")
+	}
 	if err := e.validateStatic(); err != nil {
 		return PixelPipeline{}, err
 	}
@@ -56,17 +59,26 @@ type PreparedLayer struct {
 	FrameMap FrameMap
 	Geometry LayerGeometry
 	Pixels   PixelPipeline
+	motion   *motionLayout
 }
 
-// CompositionPlan provides one snapshot. Geometry and clock maps are evaluated
-// once per clip. The document is not retained; subsequent edits cannot change
+// CompositionPlan provides one snapshot. Static geometry and every source clock
+// map are evaluated once per clip; opted-in animated geometry is frame-scoped. The document is not retained; subsequent edits cannot change
 // this timeline snapshot.
 type CompositionPlan struct {
 	Timeline Plan
 	Layers   []PreparedLayer
 }
 
-func (d Document) PrepareComposition() (CompositionPlan, error) {
+func (d Document) PrepareComposition() (CompositionPlan, error) { return d.prepareComposition(false) }
+
+// PrepareAnimatedComposition opts in to per-frame layout. Consumers must call
+// PreparedLayer.AtFrame for every frame and budget dynamic visible pixels.
+func (d Document) PrepareAnimatedComposition() (CompositionPlan, error) {
+	return d.prepareComposition(true)
+}
+
+func (d Document) prepareComposition(allowMotion bool) (CompositionPlan, error) {
 	p, err := d.Plan()
 	if err != nil {
 		return CompositionPlan{}, err
@@ -79,6 +91,21 @@ func (d Document) PrepareComposition() (CompositionPlan, error) {
 	for _, s := range p.Visuals {
 		v := byID[s.AssetID].Video
 		edit := s.VideoEdit()
+		var motion *motionLayout
+		if edit.Motion != nil {
+			if !allowMotion {
+				return CompositionPlan{}, bad("this adapter has not enabled frame-evaluated motion")
+			}
+			e, err := s.PrepareMotion(p.FrameRate)
+			if err != nil {
+				return CompositionPlan{}, err
+			}
+			motion = &motionLayout{e: e, w: v.Width, h: v.Height, rotation: v.Rotation, ow: p.Width, oh: p.Height}
+			edit, err = e.EditAt(s.OutputFirstFrame)
+			if err != nil {
+				return CompositionPlan{}, err
+			}
+		}
 		geom, err := edit.Geometry(v.Width, v.Height, v.Rotation, p.Width, p.Height)
 		if err != nil {
 			return CompositionPlan{}, err
@@ -91,7 +118,7 @@ func (d Document) PrepareComposition() (CompositionPlan, error) {
 		if err != nil {
 			return CompositionPlan{}, err
 		}
-		layers = append(layers, PreparedLayer{clocks, geom, pixels})
+		layers = append(layers, PreparedLayer{FrameMap: clocks, Geometry: geom, Pixels: pixels, motion: motion})
 	}
 	return CompositionPlan{p, layers}, nil
 }

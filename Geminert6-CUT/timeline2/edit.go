@@ -126,6 +126,7 @@ func RenameTrack(id, name string) Edit {
 	}
 }
 func InsertClip(trackID string, c Clip) Edit {
+	c.Ramp = cloneRamp(c.Ramp)
 	if c.Video != nil {
 		n := c.Video.normalized()
 		c.Video = &n
@@ -188,6 +189,9 @@ func TrimClip(id string, start, end Time) Edit {
 			return e
 		}
 		c := &d.Tracks[i].Clips[j]
+		if c.Ramp != nil {
+			return bad("clear speed ramp before trimming its source selection")
+		}
 		c.Start = start
 		c.End = end
 		return nil
@@ -198,6 +202,9 @@ func SetSpeed(id string, speed Time) Edit {
 		i, j, e := editableClip(d, id)
 		if e != nil {
 			return e
+		}
+		if d.Tracks[i].Clips[j].Ramp != nil {
+			return bad("clear speed ramp before setting constant playback speed")
 		}
 		d.Tracks[i].Clips[j].Speed = speed
 		return nil
@@ -220,8 +227,14 @@ func SplitClip(id, newID string, at Time) Edit {
 			return e
 		}
 		c := d.Tracks[i].Clips[j]
-		if c.Audio != nil && (c.Audio.FadeIn != zero || c.Audio.FadeOut != zero) {
-			return bad("split with clip-relative fades is not qualified; adjust fades first")
+		if c.Ramp != nil {
+			return bad("clear speed ramp before splitting its source curve")
+		}
+		if c.Video != nil && c.Video.Motion != nil {
+			return bad("split with clip-relative motion requires removing or rebasing its keys first")
+		}
+		if c.Audio != nil && (c.Audio.FadeIn != zero || c.Audio.FadeOut != zero || c.Audio.Spatial != nil) {
+			return bad("split with clip-relative fades or spatial automation is not qualified; remove effects first")
 		}
 		end, e := c.destEnd()
 		if e != nil || !bounded(at) || at.Cmp(c.At) <= 0 || at.Cmp(end) >= 0 {

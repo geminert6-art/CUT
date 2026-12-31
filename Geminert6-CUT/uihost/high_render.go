@@ -48,6 +48,7 @@ type highExportView struct {
 	Audio              bool                     `json:"audio"`
 	RenderProfile      string                   `json:"renderProfile"`
 	Mix                *streammedia.MixEvidence `json:"mix,omitempty"`
+	LUTs               []timeline2.LUTEdit      `json:"luts,omitempty"`
 }
 type highRenderView struct {
 	ID          string          `json:"id"`
@@ -89,6 +90,7 @@ func (h *highWorkspace) renderOpts(p *highProject, doc timeline2.Document) strea
 func (h *highWorkspace) compositeOpts(p *highProject, d timeline2.Document, styled *streammedia.DirectCaptionSpec) streammedia.DirectOptions {
 	o := h.renderOpts(p, d).DirectOptions
 	o.StyledCaptions = styled
+	o.LUTs = highRenderLUTs(p, d)
 	plan, e := d.Plan()
 	if e == nil {
 		ref := plan.Frames
@@ -373,7 +375,15 @@ func (h *highWorkspace) runRender(j *highRender) {
 	if j.Composite {
 		profile = "static-composite"
 	}
-	v := highExportView{RenderProfile: profile, Mix: mix, Styled: styledProof, CaptionRevisionID: j.CaptionPin.CaptionRevisionID, CaptionTrackSHA256: j.CaptionPin.TrackSHA256, WorkspaceID: j.Workspace, RevisionID: j.Revision, DownloadURL: "/high/exports/" + id, SHA256: hash, Bytes: out.Bytes, Frames: out.Frames, Width: out.Width, Height: out.Height, Rate: out.Rate, PresentedSamples: samples, Audio: audio}
+	var luts []timeline2.LUTEdit
+	if plan, err := j.Doc.Plan(); err == nil {
+		for _, v := range plan.Visuals {
+			if l := v.VideoEdit().LUT; l != nil {
+				luts = append(luts, *l)
+			}
+		}
+	}
+	v := highExportView{LUTs: luts, RenderProfile: profile, Mix: mix, Styled: styledProof, CaptionRevisionID: j.CaptionPin.CaptionRevisionID, CaptionTrackSHA256: j.CaptionPin.TrackSHA256, WorkspaceID: j.Workspace, RevisionID: j.Revision, DownloadURL: "/high/exports/" + id, SHA256: hash, Bytes: out.Bytes, Frames: out.Frames, Width: out.Width, Height: out.Height, Rate: out.Rate, PresentedSamples: samples, Audio: audio}
 	old := h.exported
 	h.exported = &highExport{token: id, result: out, info: info, view: v}
 	h.retire(old)

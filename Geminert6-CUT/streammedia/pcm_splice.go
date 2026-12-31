@@ -34,7 +34,7 @@ func SplicePCM(ctx context.Context, p timeline2.Plan, open PCMSlice, dst io.Writ
 		if a.Muted {
 			continue
 		}
-		if a.GainMilliDB != 0 || a.PanPermille != 0 || a.FadeInSamples != 0 || a.FadeOutSamples != 0 || open == nil {
+		if a.GainMilliDB != 0 || a.PanPermille != 0 || a.FadeInSamples != 0 || a.FadeOutSamples != 0 || a.Spatial != nil || open == nil {
 			return PCMEvidence{}, audioFail("initial exact splice is unit gain only")
 		}
 		intervals = append(intervals, a)

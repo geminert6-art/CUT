@@ -1,5 +1,20 @@
 package timeline2
 
+import "github.com/geminert6-art/cut/spatialaudio"
+
+// SpatialEdit is optional explicit mono-emitter headphone positioning. It never
+// alters the stored original and its keyframe times use clip-relative samples.
+type SpatialEdit struct {
+	Keys []spatialaudio.Keyframe `json:"keys"`
+}
+
+func cloneSpatial(s *SpatialEdit) *SpatialEdit {
+	if s == nil {
+		return nil
+	}
+	return &SpatialEdit{Keys: append([]spatialaudio.Keyframe(nil), s.Keys...)}
+}
+
 // Audio fades are clip-relative linear envelopes on the exact 48kHz sample
 // grid. Fades cannot overlap each other within a clip. Different tracks can
 // overlap in the dedicated PCM mix; the source itself is never modified.
@@ -8,6 +23,11 @@ func (a AudioEdit) validateEffects() error {
 		a.RateMode != "none" || !bounded(a.FadeIn) || !bounded(a.FadeOut) ||
 		!sampleGrid(a.FadeIn) || !sampleGrid(a.FadeOut) {
 		return bad("gain, pan, sample-exact fades or playback mode outside qualified audio range")
+	}
+	if a.Spatial != nil {
+		if e := spatialaudio.Validate(MaxSamples, a.Spatial.Keys); e != nil {
+			return bad("invalid spatial audio path")
+		}
 	}
 	return nil
 }
@@ -26,6 +46,11 @@ func (a AudioEdit) sampleFades(length int64) (int64, int64, error) {
 	if in+out > length {
 		return 0, 0, bad("fade durations exceed audio clip length; adjust fades before trimming")
 	}
+	if a.Spatial != nil {
+		if e := spatialaudio.Validate(length, a.Spatial.Keys); e != nil {
+			return 0, 0, bad("spatial audio path exceeds selected clip length")
+		}
+	}
 	return in, out, nil
 }
 func SetAudio(id string, a AudioEdit) Edit {
@@ -40,6 +65,7 @@ func SetAudio(id string, a AudioEdit) Edit {
 		if e = a.validateEffects(); e != nil {
 			return e
 		}
+		a.Spatial = cloneSpatial(a.Spatial)
 		d.Tracks[i].Clips[j].Audio = &a
 		return nil
 	}

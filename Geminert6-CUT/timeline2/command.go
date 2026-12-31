@@ -9,27 +9,32 @@ import (
 const MaxCommand = 128 << 10
 
 type Command struct {
-	Op       string     `json:"op"`
-	TrackID  string     `json:"trackId,omitempty"`
-	ClipID   string     `json:"clipId,omitempty"`
-	NewID    string     `json:"newId,omitempty"`
-	Kind     string     `json:"kind,omitempty"`
-	Name     string     `json:"name,omitempty"`
-	Enabled  *bool      `json:"enabled,omitempty"`
-	Locked   *bool      `json:"locked,omitempty"`
-	Duration *Time      `json:"duration,omitempty"`
-	Output   *Output    `json:"output,omitempty"`
-	Source   *Source    `json:"source,omitempty"`
-	Clip     *Clip      `json:"clip,omitempty"`
-	At       *Time      `json:"at,omitempty"`
-	Start    *Time      `json:"start,omitempty"`
-	End      *Time      `json:"end,omitempty"`
-	Speed    *Time      `json:"speed,omitempty"`
-	Video    *VideoEdit `json:"video,omitempty"`
-	Audio    *AudioEdit `json:"audio,omitempty"`
+	Op               string       `json:"op"`
+	TrackID          string       `json:"trackId,omitempty"`
+	ClipID           string       `json:"clipId,omitempty"`
+	NewID            string       `json:"newId,omitempty"`
+	Kind             string       `json:"kind,omitempty"`
+	Name             string       `json:"name,omitempty"`
+	Enabled          *bool        `json:"enabled,omitempty"`
+	Locked           *bool        `json:"locked,omitempty"`
+	Duration         *Time        `json:"duration,omitempty"`
+	Output           *Output      `json:"output,omitempty"`
+	Source           *Source      `json:"source,omitempty"`
+	Clip             *Clip        `json:"clip,omitempty"`
+	At               *Time        `json:"at,omitempty"`
+	Start            *Time        `json:"start,omitempty"`
+	End              *Time        `json:"end,omitempty"`
+	Speed            *Time        `json:"speed,omitempty"`
+	Video            *VideoEdit   `json:"video,omitempty"`
+	Audio            *AudioEdit   `json:"audio,omitempty"`
+	Motion           *MotionTrack `json:"motion,omitempty"`
+	Ramp             *SpeedRamp   `json:"ramp,omitempty"`
+	Preset           string       `json:"preset,omitempty"`
+	SpanFrames       int64        `json:"spanFrames,omitempty"`
+	StrengthPermille int          `json:"strengthPermille,omitempty"`
 }
 
-var commandFields = map[string]string{"set-duration": "duration", "set-output": "output", "add-source": "source", "add-track": "trackId kind name", "track-enabled": "trackId enabled", "track-locked": "trackId locked", "rename-track": "trackId name", "insert-clip": "trackId clip", "remove-clip": "clipId", "move-clip": "clipId trackId at", "trim-clip": "clipId start end", "set-speed": "clipId speed", "set-video": "clipId video", "set-audio": "clipId audio", "clip-enabled": "clipId enabled", "split-clip": "clipId newId at"}
+var commandFields = map[string]string{"set-duration": "duration", "set-output": "output", "add-source": "source", "add-track": "trackId kind name", "track-enabled": "trackId enabled", "track-locked": "trackId locked", "rename-track": "trackId name", "insert-clip": "trackId clip", "remove-clip": "clipId", "move-clip": "clipId trackId at", "trim-clip": "clipId start end", "set-speed": "clipId speed", "set-speed-ramp": "clipId ramp", "clear-speed-ramp": "clipId", "set-speed-ramp-preset": "clipId preset strengthPermille", "set-video": "clipId video", "set-motion": "clipId motion", "clear-motion": "clipId", "set-motion-preset": "clipId preset spanFrames strengthPermille", "set-audio": "clipId audio", "clip-enabled": "clipId enabled", "split-clip": "clipId newId at"}
 
 func (c Command) Bytes() ([]byte, error) {
 	raw, e := json.Marshal(c)
@@ -60,6 +65,31 @@ func (c Command) Bytes() ([]byte, error) {
 	}
 	if c.Name != "" && !validLabel(c.Name) {
 		return nil, bad("command label")
+	}
+	if c.Op == "set-speed-ramp-preset" && (!validSpeedPreset(c.Preset) || !inRange(c.StrengthPermille, 1, 1000)) {
+		return nil, bad("invalid speed-ramp preset request")
+	}
+	if c.Ramp != nil {
+		if _, err := validateRampKeys(c.Ramp); err != nil {
+			return nil, err
+		}
+	}
+	if c.Clip != nil && c.Clip.Ramp != nil {
+		if _, err := validateRampKeys(c.Clip.Ramp); err != nil {
+			return nil, err
+		}
+	}
+	if c.Op == "set-motion-preset" {
+		if !validMotionPreset(c.Preset) || c.SpanFrames < 2 || c.SpanFrames > MaxFrames || !inRange(c.StrengthPermille, 1, 1000) {
+			return nil, bad("invalid motion preset request")
+		}
+	}
+	if c.Motion != nil {
+		n := NeutralVideoEdit()
+		n.Motion = c.Motion
+		if err := n.validateMotionValues(); err != nil {
+			return nil, err
+		}
 	}
 	if c.Video != nil {
 		if e := c.Video.validateStatic(); e != nil {
@@ -136,10 +166,22 @@ func (c Command) edit() (Edit, error) {
 		return TrimClip(c.ClipID, *c.Start, *c.End), nil
 	case "set-audio":
 		return SetAudio(c.ClipID, *c.Audio), nil
+	case "set-motion":
+		return SetMotion(c.ClipID, *c.Motion), nil
+	case "clear-motion":
+		return ClearMotion(c.ClipID), nil
+	case "set-motion-preset":
+		return SetMotionPreset(c.ClipID, c.Preset, c.SpanFrames, c.StrengthPermille), nil
 	case "set-video":
 		return SetVideo(c.ClipID, *c.Video), nil
 	case "set-speed":
 		return SetSpeed(c.ClipID, *c.Speed), nil
+	case "set-speed-ramp":
+		return SetSpeedRamp(c.ClipID, *c.Ramp), nil
+	case "clear-speed-ramp":
+		return ClearSpeedRamp(c.ClipID), nil
+	case "set-speed-ramp-preset":
+		return SetSpeedRampPreset(c.ClipID, c.Preset, c.StrengthPermille), nil
 	case "clip-enabled":
 		return SetClipEnabled(c.ClipID, *c.Enabled), nil
 	case "split-clip":

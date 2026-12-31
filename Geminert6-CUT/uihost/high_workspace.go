@@ -307,6 +307,7 @@ func (h *highWorkspace) current() (highState, error) {
 		}
 	}
 	caps["staticVideoEditing"] = !h.highBusy()
+	caps["lutEditing"] = !h.highBusy()
 	caps["audioMixEditing"] = !h.highBusy()
 	caps["import"] = !h.highBusy() && h.tools.FFmpeg != "" && h.tools.FFprobe != ""
 	caps["newProject"] = !h.highBusy()
@@ -424,6 +425,10 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != "POST" {
 		fail(w, 404, "Unknown operation")
+		return
+	}
+	if path == "/api/high/lut/import" {
+		h.importLUT(w, r)
 		return
 	}
 	if strings.HasPrefix(path, "/api/high/import/chunk/") {

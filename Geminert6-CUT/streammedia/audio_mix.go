@@ -9,6 +9,7 @@ import (
 	"io"
 	"sort"
 
+	"github.com/geminert6-art/cut/spatialaudio"
 	"github.com/geminert6-art/cut/timeline2"
 )
 
@@ -25,9 +26,10 @@ type MixAdmission struct {
 }
 type MixEvidence struct {
 	PCMEvidence
-	Contributions       int64
-	PeakActive          int
-	PeakLeft, PeakRight int
+	Contributions        int64
+	PeakActive           int
+	PeakLeft, PeakRight  int
+	SpatialContributions int64 `json:"spatialContributions,omitempty"`
 }
 
 // Clipping is never a successful receipt. The writer is a private staging
@@ -61,6 +63,11 @@ func mixIntervals(p timeline2.Plan) ([]timeline2.AudioInterval, MixAdmission, er
 			v.Stream < 0 || v.Stream > 255 || v.GainMilliDB < -60000 || v.GainMilliDB > 12000 || v.PanPermille < -1000 || v.PanPermille > 1000 ||
 			v.FadeInSamples < 0 || v.FadeOutSamples < 0 || v.FadeInSamples > n || v.FadeOutSamples > n-v.FadeInSamples {
 			return nil, a, audioFail("invalid PCM sample interval or effect")
+		}
+		if v.Spatial != nil {
+			if e := spatialaudio.Validate(n, v.Spatial.Keys); e != nil {
+				return nil, a, audioFail("invalid spatial audio path")
+			}
 		}
 		if v.Muted {
 			continue
@@ -102,9 +109,15 @@ type mixInput struct {
 	interval    timeline2.AudioInterval
 	reader      io.ReadCloser
 	left, right int64
+	spatial     *spatialaudio.Renderer
 }
 
 func finishMixInput(m *mixInput) error {
+	if m.spatial != nil {
+		if e := m.spatial.Finish(); e != nil {
+			return e
+		}
+	}
 	var extra [1]byte
 	n, e := m.reader.Read(extra[:])
 	ce := m.reader.Close()
@@ -201,7 +214,15 @@ func MixPCM(ctx context.Context, p timeline2.Plan, open PCMSlice, dst io.Writer)
 				return z, audioFail("selected PCM slice unavailable")
 			}
 			l, rcoef := channelCoefficients(v.GainMilliDB, v.PanPermille)
-			live = append(live, mixInput{v, r, l, rcoef})
+			var spatial *spatialaudio.Renderer
+			if v.Spatial != nil {
+				spatial, e = spatialaudio.New(v.OutputEndSample-v.OutputStartSample, v.Spatial.Keys)
+				if e != nil {
+					_ = r.Close()
+					return z, e
+				}
+			}
+			live = append(live, mixInput{interval: v, reader: r, left: l, right: rcoef, spatial: spatial})
 		}
 		stop := min(cursor+mixBlockSamples, p.Samples)
 		if next < len(in) {
@@ -219,6 +240,12 @@ func MixPCM(ctx context.Context, p timeline2.Plan, open PCMSlice, dst io.Writer)
 		for _, m := range live {
 			if e := exactPCMRead(ctx, m.reader, buf[:n]); e != nil {
 				return z, e
+			}
+			if m.spatial != nil {
+				if e := m.spatial.ProcessStereoLE(buf[:n]); e != nil {
+					return z, e
+				}
+				z.SpatialContributions += int64(pairs)
 			}
 			v := m.interval
 			at := cursor - v.OutputStartSample

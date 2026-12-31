@@ -35,22 +35,24 @@ type VisualInterval struct {
 	Rotation         int    `json:"rotation"`
 	// Nil means the original opaque contain edit; older plan bytes stay stable.
 	Edit *VideoEdit `json:"edit,omitempty"`
+	Ramp *SpeedRamp `json:"ramp,omitempty"`
 }
 type AudioInterval struct {
-	TrackID           string `json:"trackId"`
-	TrackOrder        int    `json:"trackOrder"`
-	ClipID            string `json:"clipId"`
-	AssetID           string `json:"assetId"`
-	Stream            int    `json:"stream"`
-	SourceStartSample int64  `json:"sourceStartSample"`
-	SourceEndSample   int64  `json:"sourceEndSample"`
-	OutputStartSample int64  `json:"outputStartSample"`
-	OutputEndSample   int64  `json:"outputEndSample"`
-	Muted             bool   `json:"muted"`
-	GainMilliDB       int    `json:"gainMilliDb"`
-	PanPermille       int    `json:"panPermille,omitempty"`
-	FadeInSamples     int64  `json:"fadeInSamples,omitempty"`
-	FadeOutSamples    int64  `json:"fadeOutSamples,omitempty"`
+	TrackID           string       `json:"trackId"`
+	TrackOrder        int          `json:"trackOrder"`
+	ClipID            string       `json:"clipId"`
+	AssetID           string       `json:"assetId"`
+	Stream            int          `json:"stream"`
+	SourceStartSample int64        `json:"sourceStartSample"`
+	SourceEndSample   int64        `json:"sourceEndSample"`
+	OutputStartSample int64        `json:"outputStartSample"`
+	OutputEndSample   int64        `json:"outputEndSample"`
+	Muted             bool         `json:"muted"`
+	GainMilliDB       int          `json:"gainMilliDb"`
+	PanPermille       int          `json:"panPermille,omitempty"`
+	FadeInSamples     int64        `json:"fadeInSamples,omitempty"`
+	FadeOutSamples    int64        `json:"fadeOutSamples,omitempty"`
+	Spatial           *SpatialEdit `json:"spatial,omitempty"`
 }
 type Plan struct {
 	FrameRate   Time             `json:"frameRate"`
@@ -112,7 +114,7 @@ func (d Document) Plan() (Plan, error) {
 	}
 	usedTrack := map[string]bool{}
 	usedClip := map[string]bool{}
-	videoTracks, audioTracks, count := 0, 0, 0
+	videoTracks, audioTracks, count, motionKeys, rampKeys := 0, 0, 0, 0, 0
 	for order, t := range d.Tracks {
 		if !uuid.MatchString(t.ID) || usedTrack[t.ID] || !validLabel(t.Name) || t.Clips == nil {
 			return Plan{}, bad("track identity/name/clips")
@@ -162,10 +164,33 @@ func (d Document) Plan() (Plan, error) {
 				if src.Video == nil || c.Video == nil || c.Audio != nil || hi <= lo {
 					return Plan{}, bad("unsupported video edit or zero output frames")
 				}
+				if c.Ramp != nil {
+					rampKeys += len(c.Ramp.Keys)
+					if rampKeys > MaxDocumentSpeedRampKeys {
+						return Plan{}, bad("document speed-ramp key budget exceeded")
+					}
+					if !mul(c.At, f.FrameRate).IsInt() || !mul(end, f.FrameRate).IsInt() {
+						return Plan{}, bad("speed-ramped video requires exact output-frame placement")
+					}
+					if err := validateRampInterval(c.Ramp, c.Start, c.End, c.Speed, f.FrameRate, hi-lo); err != nil {
+						return Plan{}, err
+					}
+				}
+				if m := c.Video.Motion; m != nil {
+					motionKeys += len(m.Keys)
+					if motionKeys > MaxDocumentMotionKeys {
+						return Plan{}, bad("document motion key budget exceeded")
+					}
+					if _, err := compileMotion(*c.Video, f.FrameRate, lo, hi); err != nil {
+						return Plan{}, err
+					}
+				}
 				if !c.Video.canonicalBlocks() {
 					return Plan{}, bad("omit identity video edit blocks")
 				}
-				if _, e := c.Video.Geometry(src.Video.Width, src.Video.Height, src.Video.Rotation, f.Width, f.Height); e != nil {
+				staticBase := *c.Video
+				staticBase.Motion = nil // the whole keyed track was separately validated above
+				if _, e := staticBase.Geometry(src.Video.Width, src.Video.Height, src.Video.Rotation, f.Width, f.Height); e != nil {
 					return Plan{}, e
 				}
 				start, endf, e := sourceRange(*src.Video, c)
@@ -181,10 +206,10 @@ func (d Document) Plan() (Plan, error) {
 					return Plan{}, e
 				}
 				if on {
-					p.Visuals = append(p.Visuals, VisualInterval{TrackID: t.ID, TrackOrder: order, ClipID: c.ID, AssetID: c.AssetID, VideoStream: src.Video.Stream, SourceStart: c.Start, SourceEnd: c.End, SourceFirstFrame: start, SourceEndFrame: endf, OutputFirstFrame: lo, OutputEndFrame: hi, Speed: c.Speed, Rotation: src.Video.Rotation, Edit: c.Video.planEdit()})
+					p.Visuals = append(p.Visuals, VisualInterval{TrackID: t.ID, TrackOrder: order, ClipID: c.ID, AssetID: c.AssetID, VideoStream: src.Video.Stream, SourceStart: c.Start, SourceEnd: c.End, SourceFirstFrame: start, SourceEndFrame: endf, OutputFirstFrame: lo, OutputEndFrame: hi, Speed: c.Speed, Rotation: src.Video.Rotation, Edit: c.Video.planEdit(), Ramp: cloneRamp(c.Ramp)})
 				}
 			} else {
-				if src.Audio == nil || c.Video != nil || c.Audio == nil || c.Speed != one || !sampleGrid(c.At) || !sampleGrid(c.Start) || !sampleGrid(c.End) {
+				if src.Audio == nil || c.Video != nil || c.Audio == nil || c.Speed != one || c.Ramp != nil || !sampleGrid(c.At) || !sampleGrid(c.Start) || !sampleGrid(c.End) {
 					return Plan{}, bad("unsupported audio effect/speed or off-grid placement")
 				}
 				x, e := sample(c.Start)
@@ -214,7 +239,7 @@ func (d Document) Plan() (Plan, error) {
 					return Plan{}, bad("audio extends beyond snapped project duration")
 				}
 				if on {
-					p.Audio = append(p.Audio, AudioInterval{TrackID: t.ID, TrackOrder: order, ClipID: c.ID, AssetID: c.AssetID, Stream: src.Audio.Stream, SourceStartSample: x, SourceEndSample: y, OutputStartSample: q.OutputFirstSample, OutputEndSample: q.OutputEndSample, Muted: c.Audio.Muted, GainMilliDB: c.Audio.GainMilliDB, PanPermille: c.Audio.PanPermille, FadeInSamples: fadeIn, FadeOutSamples: fadeOut})
+					p.Audio = append(p.Audio, AudioInterval{TrackID: t.ID, TrackOrder: order, ClipID: c.ID, AssetID: c.AssetID, Stream: src.Audio.Stream, SourceStartSample: x, SourceEndSample: y, OutputStartSample: q.OutputFirstSample, OutputEndSample: q.OutputEndSample, Muted: c.Audio.Muted, GainMilliDB: c.Audio.GainMilliDB, PanPermille: c.Audio.PanPermille, FadeInSamples: fadeIn, FadeOutSamples: fadeOut, Spatial: cloneSpatial(c.Audio.Spatial)})
 				}
 			}
 			p.Placements = append(p.Placements, q)
@@ -228,6 +253,7 @@ type FrameMap struct {
 	fast                affineFrameClock
 	first, last, lo, hi int64
 	direct              bool
+	ramp                []rampSegment
 }
 
 func NewFrameMap(s VisualInterval, v Video, outputRate Time) (FrameMap, error) {
@@ -252,7 +278,17 @@ func NewFrameMap(s VisualInterval, v Video, outputRate Time) (FrameMap, error) {
 	step := new(big.Rat).Quo(mul(s.Speed, *v.FrameRate), outputRate.Rat())
 	direct := base.IsInt() && step.Cmp(one.Rat()) == 0
 	m := FrameMap{base: base, step: step, first: a, last: b - 1, lo: s.OutputFirstFrame, hi: s.OutputEndFrame, direct: direct}
-	if !direct {
+	if s.Ramp != nil {
+		if e := validateRampInterval(s.Ramp, s.SourceStart, s.SourceEnd, s.Speed, outputRate, m.hi-m.lo); e != nil {
+			return FrameMap{}, e
+		}
+		segs, e := compileSpeedRamp(s.Ramp, s.SourceStart, *v.FrameRate, outputRate)
+		if e != nil {
+			return FrameMap{}, e
+		}
+		m.ramp = segs
+		m.direct = false
+	} else if !direct {
 		m.fast = makeAffineClock(base, step, m.hi-m.lo)
 	}
 	return m, nil
@@ -263,7 +299,25 @@ func (m FrameMap) SourceAt(outputFrame int64) (int64, error) {
 	}
 	diff := outputFrame - m.lo
 	var i int64
-	if m.direct {
+	if len(m.ramp) > 0 {
+		j := sort.Search(len(m.ramp), func(j int) bool { return m.ramp[j].end > diff })
+		if j == len(m.ramp) {
+			return 0, bad("missing speed-ramp segment")
+		}
+		seg := m.ramp[j]
+		at := diff - seg.first
+		if seg.fast.den != 0 {
+			i = (seg.fast.base + at*seg.fast.step) / seg.fast.den
+		} else {
+			r := new(big.Rat).Mul(seg.step, sec(at).Rat())
+			r.Add(r, seg.base)
+			var e error
+			i, e = floor(r)
+			if e != nil {
+				return 0, e
+			}
+		}
+	} else if m.direct {
 		i = m.first + diff
 	} else if m.fast.den != 0 {
 		i = (m.fast.base + diff*m.fast.step) / m.fast.den
@@ -319,7 +373,7 @@ func (d Document) DirectVisualCutPlan() (Plan, error) {
 	track := p.Visuals[0].TrackID
 	for _, s := range p.Visuals {
 		v := src[s.AssetID].Video
-		if s.Edit != nil || s.TrackID != track || s.OutputFirstFrame != cursor || s.Speed != one || v.Rotation != 0 || v.FirstPTSTicks != 0 || v.Width != p.Width || v.Height != p.Height || *v.FrameRate != p.FrameRate || !mul(s.SourceStart, *v.FrameRate).IsInt() || !mul(s.SourceEnd, *v.FrameRate).IsInt() || s.SourceEndFrame-s.SourceFirstFrame != s.OutputEndFrame-s.OutputFirstFrame {
+		if s.Ramp != nil || s.Edit != nil || s.TrackID != track || s.OutputFirstFrame != cursor || s.Speed != one || v.Rotation != 0 || v.FirstPTSTicks != 0 || v.Width != p.Width || v.Height != p.Height || *v.FrameRate != p.FrameRate || !mul(s.SourceStart, *v.FrameRate).IsInt() || !mul(s.SourceEnd, *v.FrameRate).IsInt() || s.SourceEndFrame-s.SourceFirstFrame != s.OutputEndFrame-s.OutputFirstFrame {
 			return Plan{}, bad("direct adapter requires contiguous one-layer exact-rate/geometry frame cuts")
 		}
 		cursor = s.OutputEndFrame
@@ -345,7 +399,7 @@ func (d Document) DirectCutPlan() (Plan, error) {
 		if a.Muted {
 			continue
 		}
-		if a.OutputStartSample < until || src[a.AssetID].Audio.StartOffset != zero || a.GainMilliDB != 0 || a.PanPermille != 0 || a.FadeInSamples != 0 || a.FadeOutSamples != 0 {
+		if a.OutputStartSample < until || src[a.AssetID].Audio.StartOffset != zero || a.GainMilliDB != 0 || a.PanPermille != 0 || a.FadeInSamples != 0 || a.FadeOutSamples != 0 || a.Spatial != nil {
 			return Plan{}, bad("legacy direct adapter cannot mix overlapping, effected or nonzero-origin audio")
 		}
 		until = a.OutputEndSample
