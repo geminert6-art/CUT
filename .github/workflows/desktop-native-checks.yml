@@ -1,0 +1,64 @@
+name: CUT desktop host qualification
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cut-desktop-host-qualification
+  cancel-in-progress: true
+jobs:
+  host:
+    if: github.repository == 'geminert6-art/CUT' && github.event.repository.private == false && github.actor == github.repository_owner
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-26, macos-26-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 50
+    env:
+      GOTOOLCHAIN: local
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Require actual local media encoder and decoder
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v ffmpeg
+          command -v ffprobe
+          ffmpeg -version | head -1 || true
+          ffprobe -version | head -1 || true
+          test "$(go env GOVERSION)" = go1.27.5
+          command -v node
+      - name: Actual host, project and media regression with race checking
+        shell: bash
+        working-directory: Geminert6-CUT
+        run: |
+          set -euo pipefail
+          export GOWORK="$PWD/go.work"
+          go test -count=1 -race ./timeline ./ingest ./captions/... ./audiomix ./visuals ./bundle/... ./caption-bundle/... ./uihost ./cmd/cutctl ./cmd/cut-launcher
+          go vet ./timeline ./ingest ./captions/... ./audiomix ./visuals ./bundle/... ./caption-bundle/... ./uihost ./cmd/cutctl ./cmd/cut-launcher
+          node --test ui/model.test.mjs
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            HOST="${RUNNER_TEMP}/cutdesk-development.exe"
+            UI="$(pwd -W)/ui"
+          else
+            HOST="${RUNNER_TEMP}/cutdesk-development"
+            UI="$PWD/ui"
+          fi
+          go build -trimpath -buildvcs=false -o "$HOST" ./uihost
+          CUT_TEST_HOST="$HOST" CUT_TEST_UI="$UI" go test -count=1 -race ./cmd/cut-launcher
+      - name: Shared portable format tests
+        working-directory: Geminert6-Suite-Format
+        shell: bash
+        run: |
+          set -euo pipefail
+          GOWORK=off go test -count=1 -race ./...
+          GOWORK=off go vet ./...

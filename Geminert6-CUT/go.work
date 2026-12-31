@@ -1,0 +1,8 @@
+go 1.25.0
+
+use (
+	.
+	../Geminert6-Suite-Format
+	./bundle
+	./caption-bundle
+)

@@ -1,0 +1,4 @@
+CUT portable timeline reference core
+Original implementation and deterministic synthetic media fixture scripts.
+No external codec binaries, third-party media, music, or licensed assets are included in the source checkpoint.
+FFmpeg/ffprobe are optional separately provisioned development tools, subject to their own licenses.

@@ -1,0 +1,9 @@
+# Host extension: actual visual timeline and local Quit
+
+This checkpoint adds to the directly tested selected-media baseline. The core, ingest and visuals module sources remain independently owned.
+
+- GET /api/visuals/<asset UUID> returns actual generated source timestamp sprite metadata and per-channel 48 kHz waveform bins (silent source omits waveform). GET /media/<asset UUID>/sprite returns actual JPEG. Both use only a current selected project's receipt-backed private original and compare actual SHA, identity and size even with a hot cache. No raw path passed from UI.
+- LRU at most eight entries/16 MiB, two active visual generators, 16 active authorized requests (429 when busy), cancellable 90-second generation. Metadata/sprite generated once per receipt fingerprint and immutable. Source/project retired or changed yields no stale attachment.
+- POST /api/quit {revisionId,confirmActive?:true}: exact Origin and visible revision; if an import/export/visual job is active, 409 unless the user explicitly confirms cancellation. Success {ok:true} before cancellation of the server BaseContext; no new mutating operations accepted after explicit Quit. Existing completed edits remain journaled, active subprocess contexts cancel. Actual process-launch/shutdown coverage is separate from explicit host callback test.
+- TestReceiptVisualsAndExplicitQuit passes with generated synthetic real local video: real JPEG decode dimensions match actual sprite, real waveform metadata, hot cache same-size/restored-mtime changed original refused, retired project's source refused, bounded request cap, explicit active operation confirmation, no new project after stop.
+- Final all four host suites PASS under race, 17.155s, 65.1% host statement coverage; go vet and actual binary build PASS. Baseline video output SHA unchanged (713ad61c741514ca5bb8772bfe4ef825ab560553ef2fec0a53274e75a7a1af36). Independent frontend visual pixels/gesture tests are separate worker evidence.

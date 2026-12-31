@@ -1,0 +1,86 @@
+{
+  "baseline": {
+    "presentedVideoFrames": 360,
+    "storedVideoFramesIgnoringEditLists": 360,
+    "videoBoundaries": [
+      90,
+      240,
+      360
+    ],
+    "sha256": "b3fab9a64c109bfa9c7fda65004637200d96215694cb89ce6c4f2114896307de",
+    "decodedAudioSamples": 576512,
+    "expectedPresentationSamples": 576000,
+    "pulseErrorsSamples": [
+      94,
+      94,
+      94,
+      94
+    ],
+    "peakMagnitudes": [
+      13205,
+      13213,
+      13205,
+      13205
+    ],
+    "storedAudioIgnoringEditLists": {
+      "decodedAudioSamples": 577536,
+      "expectedPresentationSamples": 576000,
+      "pulseErrorsSamples": [
+        1118,
+        1118,
+        1118,
+        1118
+      ],
+      "peakMagnitudes": [
+        13205,
+        13213,
+        13205,
+        13205
+      ]
+    }
+  },
+  "edited": {
+    "presentedVideoFrames": 345,
+    "storedVideoFramesIgnoringEditLists": 345,
+    "videoBoundaries": [
+      75,
+      135,
+      285,
+      345
+    ],
+    "sha256": "e7592260caf34d51acc31672dbb2305c0bbff4ea464cabb6b0cd90f0c163d626",
+    "decodedAudioSamples": 552960,
+    "expectedPresentationSamples": 552000,
+    "pulseErrorsSamples": [
+      94,
+      1,
+      94
+    ],
+    "peakMagnitudes": [
+      6639,
+      13223,
+      13156
+    ],
+    "storedAudioIgnoringEditLists": {
+      "decodedAudioSamples": 553984,
+      "expectedPresentationSamples": 552000,
+      "pulseErrorsSamples": [
+        1118,
+        1025,
+        1118
+      ],
+      "peakMagnitudes": [
+        6639,
+        13223,
+        13156
+      ]
+    }
+  },
+  "originalSHA256": {
+    "A.mov": "bc75fcd1617938e3090002c4035ae4a9268b29a2bb21bc61894e9c6de4c4d431",
+    "B.mov": "f4be5fd2beda92ca863502ff286a8247beadad43034ef97dc5d7f6da609dd012",
+    "C.mov": "4822ff2557cccd4d31a98ccf7110493f4a2f0917b810730022c7a9da0e158be2"
+  },
+  "developmentEncoder": "ffmpeg version 7.1.6-0+deb13u1 Copyright (c) 2000-2026 the FFmpeg developers",
+  "scope": "Linux fixture-only reference; source bytes unchanged; not a shipping exporter or native host certification"
+}

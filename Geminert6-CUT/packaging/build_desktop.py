@@ -1,0 +1,119 @@
+#!/usr/bin/env python3
+"""Build development Windows installer/portable ZIP or unsigned macOS app ZIP.
+
+Requires reviewed source and local Go compiler; separately installed FFmpeg
+is intentionally not distributed. A cross-build is not a target-runtime pass.
+"""
+from __future__ import annotations
+import argparse,hashlib,json,os,plistlib,re,shutil,stat,struct,subprocess,tempfile,zipfile
+from pathlib import Path
+ROOT=Path(__file__).resolve().parents[1]
+SUITE=ROOT.parent/'Geminert6-Suite-Format'
+TARGETS={'windows-amd64':('windows','amd64',0x8664),'macos-amd64':('darwin','amd64',0x01000007),'macos-arm64':('darwin','arm64',0x0100000c)}
+STATIC={'.html','.js','.mjs','.css','.svg','.json','.png','.webp','.ico','.woff2'}
+
+def sha(p:Path)->str:
+    h=hashlib.sha256()
+    with p.open('rb') as f:
+        for x in iter(lambda:f.read(1<<20),b''):h.update(x)
+    return h.hexdigest()
+
+def regular(src:Path)->bool:return src.is_file() and not src.is_symlink()
+def source_inventory():
+    inventory={}
+    for prefix,base in [('CUT',ROOT),('Suite-Format',SUITE)]:
+        for p in sorted(base.rglob('*')):
+            if not regular(p):continue
+            rel=p.relative_to(base)
+            if any(x.startswith('.') or x in ('node_modules','dist','out','evidence','__pycache__') for x in rel.parts):continue
+            if p.suffix in ('.go','.mod','.sum','.work') or p.name in ('LICENSE','NOTICE') or (prefix=='CUT' and rel.parts[0]=='packaging' and p.suffix in ('.py','.nsi')) or (prefix=='CUT' and rel.parts[0]=='ui' and p.suffix in STATIC and not any('.test.' in x for x in rel.parts)):
+                inventory[prefix+'/'+rel.as_posix()]=sha(p)
+    if not inventory or 'CUT/go.work' not in inventory or 'CUT/ui/index.html' not in inventory:raise RuntimeError('complete tested source and reviewed suite sibling required')
+    return inventory
+
+def copy_ui(dest:Path):
+    count=0;root=ROOT/'ui'
+    for p in sorted(root.rglob('*')):
+        if p.is_dir():continue
+        rel=p.relative_to(root)
+        if not regular(p) or p.suffix not in STATIC or any(x.startswith('.') or x in ('node_modules','dist','out','evidence','tests') or '.test.' in x or '.spec.' in x for x in rel.parts):continue
+        target=dest/rel;target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(p,target);count+=1
+    if count<5 or not (dest/'index.html').is_file() or not (dest/'app.js').is_file():raise RuntimeError('real editor UI required')
+
+def archcheck(path:Path,osname,machine):
+    b=path.read_bytes()
+    if osname=='windows':
+        if len(b)<96 or b[:2]!=b'MZ':raise RuntimeError('not a PE binary')
+        offset=struct.unpack_from('<I',b,60)[0]
+        if b[offset:offset+4]!=b'PE\0\0' or struct.unpack_from('<H',b,offset+4)[0]!=machine:raise RuntimeError('PE architecture mismatch')
+    elif len(b)<32 or b[:4]!=b'\xcf\xfa\xed\xfe' or struct.unpack_from('<I',b,4)[0]!=machine:raise RuntimeError('Mach-O architecture mismatch')
+
+def run(args,env=None):subprocess.run([str(x) for x in args],cwd=ROOT,env=env,check=True,timeout=600)
+
+def payload_manifest(dest:Path):return {p.relative_to(dest).as_posix():{'bytes':p.stat().st_size,'sha256':sha(p)} for p in sorted(dest.rglob('*')) if regular(p)}
+
+def zip_tree(tree:Path,archive:Path):
+    with zipfile.ZipFile(archive,'x',compression=zipfile.ZIP_DEFLATED,compresslevel=9) as z:
+        for p in sorted(tree.rglob('*')):
+            if p.is_dir():continue
+            if not regular(p):raise RuntimeError('unexpected packaged link or file')
+            rel=p.relative_to(tree).as_posix();i=zipfile.ZipInfo(rel,(1980,1,1,0,0,0));i.create_system=3;i.external_attr=(stat.S_IFREG|stat.S_IMODE(p.stat().st_mode))<<16;i.compress_type=zipfile.ZIP_DEFLATED;z.writestr(i,p.read_bytes(),compresslevel=9)
+    with zipfile.ZipFile(archive) as z:
+        if z.testzip() is not None:raise RuntimeError('archive CRC error')
+        expected=payload_manifest(tree)
+        if set(z.namelist())!=set(expected):raise RuntimeError('archive contents mismatch')
+        for n,v in expected.items():
+            if hashlib.sha256(z.read(n)).hexdigest()!=v['sha256']:raise RuntimeError('archive digest changed')
+
+def nsis_lists(payload:Path,install:Path,remove:Path):
+    # Generate explicit owned-file entries, not an unrestricted recursive uninstall.
+    entries=[];deletions=[];dirs=set()
+    for p in sorted(payload.rglob('*')):
+        if not regular(p):continue
+        rel=p.relative_to(payload);part=rel.as_posix();absolute=str(p.resolve())
+        if not re.fullmatch(r'[A-Za-z0-9_./ -]+',part) or any(c in absolute for c in ('"','$','\n','\r')):raise RuntimeError('unsupported staged filename')
+        folder='$INSTDIR' if rel.parent==Path('.') else '$INSTDIR\\'+str(rel.parent).replace('/','\\')
+        entries+=['SetOutPath "'+folder+'"','File "'+absolute+'"']
+        if part not in ('CUT.exe','cutdesk.exe'):
+            deletions.append('Delete "$INSTDIR\\'+part.replace('/','\\')+'"')
+        for d in rel.parents:
+            if d!=Path('.'):dirs.add(d)
+    for d in sorted(dirs,key=lambda x:len(x.parts),reverse=True):deletions.append('RMDir "$INSTDIR\\'+str(d).replace('/','\\')+'"')
+    install.write_text('\n'.join(entries)+'\n');remove.write_text('\n'.join(deletions)+'\n')
+
+def main():
+    ap=argparse.ArgumentParser();ap.add_argument('--target',choices=TARGETS,required=True);ap.add_argument('--go',type=Path,required=True);ap.add_argument('--out',type=Path,required=True);ap.add_argument('--makensis',type=Path);ap.add_argument('--nsis-dir',type=Path);a=ap.parse_args()
+    a.out=a.out.resolve();go=a.go.resolve(strict=True)
+    if a.out.exists() or not a.out.parent.is_dir():raise RuntimeError('choose new output directory under existing parent')
+    osname,arch,machine=TARGETS[a.target];env={**os.environ,'GOTOOLCHAIN':'local','GOWORK':str(ROOT/'go.work'),'GOPROXY':'off','GOENV':'off','GOOS':osname,'GOARCH':arch,'CGO_ENABLED':'0'}
+    for name in ('GOFLAGS','GOROOT','GOAMD64','GOARM64'):env.pop(name,None)
+    version=subprocess.check_output([str(go),'env','GOVERSION'],cwd=ROOT,env=env,text=True).strip()
+    goroot=Path(subprocess.check_output([str(go),'env','GOROOT'],cwd=ROOT,env=env,text=True).strip())
+    before=source_inventory()
+    with tempfile.TemporaryDirectory(prefix='cut-desktop-stage-',dir=a.out.parent) as td:
+        stage=Path(td);tree=stage/'tree';tree.mkdir();payload=tree/'CUT' if osname=='windows' else tree/'CUT.app'/'Contents'/'MacOS';payload.mkdir(parents=True)
+        launch=payload/('CUT.exe' if osname=='windows' else 'CUT');host=payload/('cutdesk.exe' if osname=='windows' else 'cutdesk')
+        for path,pkg in ((host,'./uihost'),(launch,'./cmd/cut-launcher')):
+            flags=['build','-buildvcs=false','-trimpath','-mod=readonly','-o',path]
+            if path==launch and osname=='windows':flags.append('-ldflags=-H=windowsgui')
+            run([go,*flags,pkg],env);archcheck(path,osname,machine);path.chmod(0o755)
+        copy_ui(payload/'ui')
+        shutil.copyfile(ROOT/'LICENSE',payload/'LICENSE.txt');shutil.copyfile(ROOT/'NOTICE',payload/'NOTICE.txt');shutil.copyfile(SUITE/'LICENSE',payload/'Suite-Format-LICENSE.txt');shutil.copyfile(goroot/'LICENSE',payload/'Go-LICENSE.txt');shutil.copyfile(goroot/'PATENTS',payload/'Go-PATENTS.txt')
+        (payload/'START-HERE.txt').write_text('Geminert6 CUT — unsigned development build\n\nInstall FFmpeg and ffprobe separately; no binaries or codecs are bundled. Keep the executable and UI directory together. Start CUT. Projects remain in your local application support directory, separate from this app. Use Quit CUT in the editor when closing it. The packaging process only proves cross-compilation; it does not certify native operation or signing.\n')
+        if osname=='darwin':
+            (payload.parent/'Info.plist').write_bytes(plistlib.dumps({'CFBundleName':'CUT','CFBundleDisplayName':'CUT Development','CFBundleIdentifier':'art.geminert6.cut.development','CFBundleVersion':'1','CFBundleShortVersionString':'0.1.0','CFBundlePackageType':'APPL','CFBundleExecutable':'CUT','LSMinimumSystemVersion':'12.0','NSHighResolutionCapable':True}))
+        if source_inventory()!=before:raise RuntimeError('source changed during build; freeze and retry')
+        manifest={'scope':'unsigned development source cross-build; target runtime not verified','target':a.target,'go':version,'source':before,'payload':payload_manifest(tree),'externalDependencies':['FFmpeg','FFprobe','local browser'],'codecBinariesBundled':False}
+        (payload/'BUILD-MANIFEST.json').write_text(json.dumps(manifest,sort_keys=True,indent=2)+'\n')
+        archive=stage/f'CUT-{a.target}-development.zip';zip_tree(tree,archive);outputs=[archive]
+        if osname=='windows' and a.makensis:
+            if not a.nsis_dir:raise RuntimeError('explicit NSIS directory required')
+            ins,rem=stage/'install.nsh',stage/'remove.nsh';nsis_lists(payload,ins,rem);exe=stage/'CUT-windows-amd64-development-setup.exe';nenv={**os.environ,'NSISDIR':str(a.nsis_dir.resolve(strict=True))}
+            run([a.makensis.resolve(strict=True),'-V2',f'-DRESULT={exe}',f'-DINSTALL_LIST={ins}',f'-DREMOVE_LIST={rem}',ROOT/'packaging/installer.nsi'],nenv)
+            if not regular(exe) or exe.read_bytes()[:2]!=b'MZ':raise RuntimeError('NSIS failed to produce Windows installer')
+            outputs.append(exe)
+        a.out.mkdir();sums=[]
+        for p in outputs:
+            sums.append(sha(p)+'  '+p.name);shutil.move(p,a.out/p.name)
+        (a.out/'SHA256SUMS.txt').write_text('\n'.join(sums)+'\n');print('\n'.join(sums));print('Development packages built; native runtime, signing and release approval remain independent.')
+if __name__=='__main__':main()

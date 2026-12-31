@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Builds actual native Java + Go APK, not a WebView wrapper. No signing,
+# installation, credentials, paid API or external download performed here.
+set -euo pipefail
+HERE="$(cd -- "$(dirname -- "$0")" && pwd)"
+: "${JAVA_HOME:?Set JAVA_HOME to JDK 17+}"
+: "${ANDROID_HOME:?Set ANDROID_HOME to installed Android SDK}"
+: "${ANDROID_NDK_HOME:?Set ANDROID_NDK_HOME to a compatible NDK (r28 tested for compilation)}"
+: "${CUT_ANDROID_OUT:?Choose a new output directory}"
+BT="${ANDROID_BUILD_TOOLS:-$ANDROID_HOME/build-tools/36.0.0}"
+ANDROID_JAR="$ANDROID_HOME/platforms/android-36/android.jar"
+for check in "$JAVA_HOME/bin/javac" "$JAVA_HOME/bin/jar" "$BT/aapt2" "$BT/d8" "$BT/zipalign" "$ANDROID_JAR" "$ANDROID_NDK_HOME/source.properties"; do test -e "$check" || { echo "Missing build input: $check" >&2;exit 1;}; done
+command -v gomobile >/dev/null; command -v go >/dev/null
+test ! -e "$CUT_ANDROID_OUT" || { echo 'Choose a new output directory' >&2;exit 1;}
+mkdir -p "$CUT_ANDROID_OUT"; OUT="$(cd -- "$CUT_ANDROID_OUT" && pwd)"
+work="$(mktemp -d)"; trap 'rm -rf -- "$work"' EXIT
+export PATH="$JAVA_HOME/bin:$PATH" ANDROID_SDK_ROOT="$ANDROID_HOME" GOWORK=off GOTOOLCHAIN=local
+# Target arm64 and x86_64 (emulator test ABI). No local SDK mutation.
+export GOFLAGS="-mod=mod -buildvcs=false"
+(cd "$HERE/bridge" && gomobile bind -target="${CUT_ANDROID_TARGETS:-android/arm64,android/amd64}" -androidapi 28 -o "$work/cutnative.aar" .)
+unzip -p "$work/cutnative.aar" classes.jar > "$work/bridge.jar"
+"$BT/aapt2" compile --dir "$HERE/src/main/res" -o "$work/res.zip"
+mkdir -p "$work/gen" "$work/java" "$work/dex"
+"$BT/aapt2" link -I "$ANDROID_JAR" --manifest "$HERE/src/main/AndroidManifest.xml" --java "$work/gen" --min-sdk-version 28 --target-sdk-version 36 -o "$work/resources.apk" "$work/res.zip"
+mapfile -d '' java_src < <(find "$HERE/src/main/java" "$work/gen" -name '*.java' -print0)
+"$JAVA_HOME/bin/javac" --release 8 -cp "$ANDROID_JAR:$work/bridge.jar" -d "$work/java" "${java_src[@]}"
+"$JAVA_HOME/bin/jar" --create --file "$work/app.jar" -C "$work/java" .
+"$BT/d8" --min-api 28 --lib "$ANDROID_JAR" --output "$work/dex" "$work/app.jar" "$work/bridge.jar"
+python3 - "$work" <<'PY'
+import pathlib, sys, zipfile
+work=pathlib.Path(sys.argv[1])
+with zipfile.ZipFile(work/'resources.apk') as src, zipfile.ZipFile(work/'package.apk','x') as out:
+    for info in src.infolist():out.writestr(info,src.read(info.filename))
+    for dex in sorted((work/'dex').glob('classes*.dex')):out.write(dex,dex.name,compress_type=zipfile.ZIP_DEFLATED)
+    with zipfile.ZipFile(work/'cutnative.aar') as bridge:
+        count=0
+        for name in bridge.namelist():
+            if name.startswith('jni/') and name.endswith('/libgojni.so'):
+                out.writestr(name.replace('jni/','lib/',1),bridge.read(name),compress_type=zipfile.ZIP_STORED);count+=1
+        if count==0:raise RuntimeError('Missing native Go libraries')
+PY
+"$BT/zipalign" -P 16 -f 4 "$work/package.apk" "$OUT/CUT-android-unsigned.apk"
+"$BT/zipalign" -c -P 16 4 "$OUT/CUT-android-unsigned.apk"
+"$BT/aapt2" dump badging "$OUT/CUT-android-unsigned.apk" > "$OUT/APK-BADGING.txt"
+"$BT/aapt2" dump permissions "$OUT/CUT-android-unsigned.apk" > "$OUT/APK-PERMISSIONS.txt"
+unzip -l "$OUT/CUT-android-unsigned.apk" > "$OUT/APK-CONTENTS.txt"
+(cd "$OUT" && sha256sum CUT-android-unsigned.apk > SHA256SUMS.txt)
+if test "${CUT_ANDROID_WITH_TESTS:-0}" = 1; then
+    "$HERE/tests/device/make-fixtures.sh" "$work/fixtures"
+    mkdir "$work/test-classes" "$work/test-dex"
+    "$JAVA_HOME/bin/javac" --release 8 -cp "$ANDROID_JAR:$work/bridge.jar:$work/app.jar" -d "$work/test-classes" "$HERE/tests/device/NativeQualification.java"
+    "$JAVA_HOME/bin/jar" --create --file "$work/test.jar" -C "$work/test-classes" .
+    "$BT/d8" --min-api 28 --lib "$ANDROID_JAR" --classpath "$work/app.jar" --classpath "$work/bridge.jar" --output "$work/test-dex" "$work/test.jar"
+    "$BT/aapt2" link -I "$ANDROID_JAR" --manifest "$HERE/tests/device/AndroidManifest.xml" --min-sdk-version 28 --target-sdk-version 36 -A "$work/fixtures" -o "$work/test-resources.apk"
+    python3 - "$work" <<'PYTEST'
+import pathlib,sys,zipfile
+w=pathlib.Path(sys.argv[1])
+with zipfile.ZipFile(w/'test-resources.apk') as src, zipfile.ZipFile(w/'test-package.apk','x') as out:
+    for info in src.infolist():out.writestr(info,src.read(info.filename))
+    for dex in sorted((w/'test-dex').glob('classes*.dex')):out.write(dex,dex.name,compress_type=zipfile.ZIP_DEFLATED)
+PYTEST
+    "$BT/zipalign" -P 16 -f 4 "$work/test-package.apk" "$OUT/CUT-android-qualification-unsigned.apk"
+    "$BT/zipalign" -c -P 16 4 "$OUT/CUT-android-qualification-unsigned.apk"
+    (cd "$OUT" && sha256sum CUT-android-qualification-unsigned.apk >> SHA256SUMS.txt)
+fi
+echo "Unsigned Android source build verified structurally: $OUT"

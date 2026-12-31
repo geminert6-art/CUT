@@ -1,0 +1,295 @@
+#!/usr/bin/env bash
+# Execute only inside the authorized public standard GitHub-hosted CUT CI job.
+# No external device, existing emulator, paid runner, user files, release key,
+# account credential, or project data. Only summary.json survives job cleanup.
+set -euo pipefail
+umask 077
+HERE="$(cd -- "$(dirname -- "$0")" && pwd -P)"
+fail(){ printf '%s\n' "$1" >&2;exit 1; }
+repo="${GITHUB_REPOSITORY:-}"
+[[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted &&
+   "${repo,,}" == geminert6-art/cut && "${CUT_CI_PUBLIC:-}" == true &&
+   -n "${GITHUB_ACTOR:-}" && "$GITHUB_ACTOR" == "${GITHUB_REPOSITORY_OWNER:-}" &&
+   "${GITHUB_EVENT_NAME:-}" == workflow_dispatch && "${RUNNER_OS:-}" == Linux &&
+   "${RUNNER_ARCH:-}" == X64 ]] || fail 'Refusing Android CI outside approved public standard hosted CUT workflow.'
+[[ "$(uname -m)" == x86_64 ]] || fail 'Expected Linux x86_64 hosted runner.'
+grep -Eq '^ID=ubuntu$' /etc/os-release && grep -Eq '^VERSION_ID="24\.04"$' /etc/os-release || fail 'Expected Ubuntu 24.04 hosted runner.'
+: "${RUNNER_TEMP:?Hosted runner temp required}"; : "${GITHUB_WORKSPACE:?Exact reviewed checkout required}"; : "${GITHUB_SHA:?Reviewed commit required}"
+[[ "$RUNNER_TEMP" = /* && "$GITHUB_WORKSPACE" = /* && "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]]
+[[ "$HERE" == "$(cd -- "$GITHUB_WORKSPACE/Geminert6-CUT/qa/android/ci" && pwd -P)" ]]
+REPORT="$RUNNER_TEMP/cut-android-summary"
+[[ ! -e "$REPORT" && ! -L "$REPORT" ]] || fail 'Choose fresh runner report location.'
+mkdir -m 700 "$REPORT"
+W="$(mktemp -d "$RUNNER_TEMP/cut-android-ci.XXXXXXXX")"
+ROWS="$W/results.tsv";touch "$ROWS"
+PHASE=source;ADB=;ADB_OWNED=false;EMUPID=;SERIAL=emulator-5584
+record(){ printf '%s\t%s\n' "$1" "$2" >> "$ROWS"; printf '%s: %s\n' "$1" "$2"; }
+private_step(){ local why="$1" logfile="$2";shift 2; if ! "$@" >"$logfile" 2>&1;then fail "$why failed. Raw development output is not published.";fi; }
+cleanup(){
+  local rc=$? report_rc=1
+  trap - EXIT
+  set +e
+  if ((rc!=0));then record "$PHASE" failed;fi
+  # Send shutdown only to the private adb and exact emulator we launched.
+  if [[ -n "$EMUPID" ]] && kill -0 "$EMUPID" 2>/dev/null;then
+    if [[ "$ADB_OWNED" == true && -n "$ADB" ]];then timeout 10 "$ADB" -s "$SERIAL" emu kill >/dev/null 2>&1 || :;fi
+    kill "$EMUPID" 2>/dev/null || :
+    for attempt in {1..20};do
+      if ! kill -0 "$EMUPID" 2>/dev/null;then break;fi
+      sleep 0.5
+    done
+    if kill -0 "$EMUPID" 2>/dev/null;then kill -KILL "$EMUPID" 2>/dev/null || :;fi
+    wait "$EMUPID" 2>/dev/null || :
+  fi
+  if [[ "$ADB_OWNED" == true && -n "$ADB" ]];then timeout 10 "$ADB" kill-server >/dev/null 2>&1 || :;fi
+  PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/aggregate.py" --work "$W" --out "$REPORT/summary.json" --exit-code "$rc"
+  report_rc=$?
+  # Only own new runner directory: no signed APK, key, raw test/guest logs,
+  # generated media, toolchain, local project or guest device is retained.
+  if [[ "$W" == "$RUNNER_TEMP"/cut-android-ci.* && -d "$W" && ! -L "$W" ]];then rm -rf -- "$W";fi
+  if ((rc!=0));then exit "$rc";fi
+  exit "$report_rc"
+}
+trap cleanup EXIT
+cd "$GITHUB_WORKSPACE"
+[[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]] || fail 'Checked-out commit differs from owner-dispatched SHA.'
+[[ -z "$(git status --porcelain --untracked-files=all)" ]] || fail 'Expected exact clean reviewed checkout.'
+TREE="$(git rev-parse HEAD^{tree})";[[ "$TREE" =~ ^[a-f0-9]{40}$ ]]
+git ls-tree -r -z "$GITHUB_SHA" -- Geminert6-CUT Geminert6-Suite-Format > "$W/tracked"
+# Reject symlinks/gitlinks before archival extraction. Only these two explicit
+# sibling source trees, never .git, CI environment credentials or ignored state.
+python3 - "$W/tracked" <<'PY'
+import pathlib,sys
+rows=pathlib.Path(sys.argv[1]).read_bytes().split(b'\x00')
+records=[r for r in rows if r]
+assert records
+for r in records:
+    meta,path=r.split(b'\t',1);mode,typ,_=meta.split(b' ',2)
+    assert mode in (b'100644',b'100755') and typ==b'blob'
+    assert path.startswith((b'Geminert6-CUT/',b'Geminert6-Suite-Format/'))
+PY
+git archive --format=tar "$GITHUB_SHA" -- Geminert6-CUT Geminert6-Suite-Format > "$W/source.tar"
+mkdir "$W/tree"; (umask 022; tar -xf "$W/source.tar" -C "$W/tree")
+CUT="$W/tree/Geminert6-CUT"; SUITE="$W/tree/Geminert6-Suite-Format"; CI="$CUT/qa/android/ci"
+[[ -f "$CUT/go.mod" && -f "$SUITE/go.mod" && -f "$CUT/platform/android/build.sh" && -f "$CUT/qa/android/run-emulator-gate.sh" && -f "$CI/pins.json" ]]
+python3 "$CI/source_manifest.py" --tree "$W/tree" --out "$W/source-before.json"
+python3 - "$GITHUB_SHA" "$TREE" "$W" <<'PY'
+import hashlib,json,pathlib,sys
+commit,tree,root=sys.argv[1:]; w=pathlib.Path(root);h=hashlib.sha256()
+with (w/'source.tar').open('rb') as f:
+    for b in iter(lambda:f.read(1<<20),b''):h.update(b)
+(w/'source-identity.json').write_text(json.dumps({'commit':commit,'tree':tree,'archiveSha256':h.hexdigest()})+'\n')
+PY
+rm -f -- "$W/source.tar"
+record source passed
+
+PHASE=kvm
+[[ -c /dev/kvm ]] || fail 'Hosted acceleration device /dev/kvm unavailable; no unaccelerated fallback.'
+# This action is limited to the disposable GitHub-hosted runner account.
+sudo chown "$(id -u):$(id -g)" /dev/kvm
+sudo chmod u+rw /dev/kvm
+[[ -r /dev/kvm && -w /dev/kvm ]] || fail 'KVM device not accessible.'
+# Independently confirm usable KVM with the pinned emulator after provisioning.
+
+PHASE=tools
+mkdir -m 700 "$W/home" "$W/tmp"
+export HOME="$W/home" TMPDIR="$W/tmp"
+unset ANDROID_HOME ANDROID_SDK_ROOT ANDROID_NDK_HOME ANDROID_BUILD_TOOLS JAVA_HOME GOPATH GOCACHE GOFLAGS
+unset ANDROID_SERIAL ADB_SERVER_SOCKET ADB_VENDOR_KEYS ANDROID_VENDOR_KEYS ANDROID_SDK_HOME ANDROID_ADB_SERVER_ADDRESS
+export GOTOOLCHAIN=local GOWORK=off GOENV=off PYTHONDONTWRITEBYTECODE=1
+export GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOPRIVATE= GONOPROXY= GONOSUMDB= GOINSECURE=
+export GOFLAGS=-buildvcs=false
+# No runner cleanup or paid larger runner. Remove only our downloaded archive
+# after verification/extract (provision.py); insufficient disk is a failure.
+free_kb="$(df -Pk "$W" | awk 'END{print $4}')"
+[[ "$free_kb" =~ ^[0-9]+$ ]] && (( free_kb >= 9*1024*1024 )) || fail 'Insufficient free space for pinned build/emulator; no paid or destructive fallback.'
+private_step 'Pinned Android tool provisioning' "$W/provision.log" python3 "$CI/provision.py" --root "$W/tools" --report "$W/tools.json"
+export JAVA_HOME="$W/tools/jdk" ANDROID_HOME="$W/tools/android-sdk"
+export ANDROID_SDK_ROOT="$ANDROID_HOME" ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+export ANDROID_BUILD_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
+export GOPATH="$W/tools/gopath" GOCACHE="$W/tools/gocache"
+export PATH="$W/tools/go/bin:$GOPATH/bin:$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
+[[ "$(go env GOVERSION)" == go1.27.5 ]] || fail 'Pinned Go version not active.'
+record tools passed
+
+PHASE=build
+# Known Android source profile and separate host-only bridge tests. No product
+# runtime result is inferred from a successful compile/host-only test.
+private_step 'Qualification summary unit tests' "$W/parser.log" python3 "$CUT/qa/android/test_summary.py"
+private_step 'CI evidence parser unit tests' "$W/ci-parser.log" python3 "$CI/test_ci.py"
+for module in "$CUT/platform/android/bridge" "$CUT/bundle" "$SUITE"; do
+  (cd "$module" && private_step 'Go module checksum verification' "$W/module.log" go mod verify)
+done
+private_step 'MediaContract/Go bridge host tests' "$W/host-tests.log" bash "$CUT/platform/android/tests/run-host.sh"
+export CUT_ANDROID_WITH_TESTS=1 CUT_ANDROID_OUT="$W/build" CUT_ANDROID_TARGETS=android/arm64,android/amd64
+private_step 'Actual CUT Android APK and qualification APK build' "$W/build.log" bash "$CUT/platform/android/build.sh"
+[[ -s "$W/build/CUT-android-unsigned.apk" && -s "$W/build/CUT-android-qualification-unsigned.apk" ]] || fail 'Expected two actual unsigned APK build outputs.'
+record build passed
+
+PHASE=sign
+private_step 'Disposable matched signing and APK/ELF verification' "$W/sign.log" bash "$CI/sign-and-verify.sh" "$W/build" "$W/signed" "$W/signing.json"
+record sign passed
+PHASE=fixture-media
+private_step 'Actual embedded synthetic media frame grid/color/sample verification' "$W/fixture-media.log"   python3 "$CI/verify_fixture_media.py" --qualification-apk "$W/signed/test.apk" --out "$W/fixtures.json"
+record fixture-media passed
+
+# Normal official Ubuntu runtime dependency repair only when the actual loader
+# exits 127 and every reported missing SONAME maps to this fixed reviewed map.
+# Never trust arbitrary tool-output URLs or package names.
+repair_loader(){
+  local code="$1" log="$2" package
+  [[ "$code" == 127 ]] || return 1
+  if ! python3 "$CI/loader_packages.py" "$code" "$log" > "$W/runtime-packages";then return 1;fi
+  local packages=()
+  mapfile -t packages < "$W/runtime-packages"
+  (("${#packages[@]}" > 0)) || return 1
+  for package in "${packages[@]}";do
+    case "$package" in libx11-6|libpulse0|libx11-xcb1|libxcb1|libgl1|libxkbcommon0) ;; *) return 1;;esac
+  done
+  timeout 180 sudo apt-get update > "$W/runtime-apt-update" 2>&1 &&
+    timeout 180 sudo apt-get install -y --no-install-recommends "${packages[@]}" > "$W/runtime-apt-install" 2>&1
+}
+checked_runtime(){
+  local log="$1" code
+  shift
+  if "$@" >"$log" 2>&1;then return 0;else code=$?;fi
+  if repair_loader "$code" "$log";then "$@" >"$log" 2>&1;return $?;fi
+  return "$code"
+}
+EMU="$ANDROID_HOME/emulator/emulator"
+IMG="$ANDROID_HOME/system-images/android-34/default/x86_64"
+ADB="$ANDROID_HOME/platform-tools/adb"
+[[ -x "$EMU" && -x "$ADB" && -s "$IMG/system.img" && -x "$ANDROID_HOME/emulator/qemu/linux-x86_64/qemu-system-x86_64-headless" ]]
+PHASE=kvm
+checked_runtime "$W/emulator-version" timeout 30 "$EMU" -version || fail 'Official emulator launcher failed.'
+grep -q '37\.4\.5\.0 (build_id 17302827)' "$W/emulator-version" || fail 'Actual emulator pin did not match.'
+checked_runtime "$W/accel" timeout 30 "$EMU" -accel-check || fail 'Actual KVM hardware acceleration check failed.'
+grep -Eqi 'KVM.*is installed and usable' "$W/accel" && ! grep -Eqi 'not usable|unusable' "$W/accel" || fail 'Emulator did not explicitly report usable KVM.'
+record kvm passed
+
+PHASE=boot
+# Fresh private AVD and private local daemon exactly as proven by the reviewed
+# OfflineBridge round5 job. Do not use -a, adb connect, sdkmanager or a phone.
+export ANDROID_USER_HOME="$W/android-user" ANDROID_AVD_HOME="$W/avd" ANDROID_EMULATOR_HOME="$W/emulator-home"
+export ANDROID_ADB_SERVER_PORT=5038 ADB_SERVER_SOCKET=tcp:localhost:5038
+unset ANDROID_SDK_HOME ANDROID_I_WANT_MY_TCG ANDROID_SERIAL ADB_VENDOR_KEYS
+mkdir -p "$ANDROID_USER_HOME" "$ANDROID_EMULATOR_HOME" "$ANDROID_AVD_HOME/CutCI.avd"
+printf 'avd.ini.encoding=UTF-8\npath=%s\npath.rel=CutCI.avd\ntarget=android-34\n' "$ANDROID_AVD_HOME/CutCI.avd" > "$ANDROID_AVD_HOME/CutCI.ini"
+cat > "$ANDROID_AVD_HOME/CutCI.avd/config.ini" <<'AVD'
+AvdId=CutCI
+avd.ini.encoding=UTF-8
+avd.ini.displayname=CUT CI
+abi.type=x86_64
+tag.id=default
+tag.display=Default
+image.sysdir.1=system-images/android-34/default/x86_64/
+PlayStore.enabled=false
+hw.cpu.arch=x86_64
+hw.cpu.ncore=2
+hw.gpu.enabled=yes
+hw.gpu.mode=swiftshader
+hw.camera.front=none
+hw.camera.back=none
+hw.audioInput=no
+hw.keyboard=yes
+hw.ramSize=2048
+hw.lcd.width=1080
+hw.lcd.height=2160
+hw.lcd.density=420
+vm.heapSize=256
+disk.dataPartition.size=4G
+showDeviceFrame=no
+AVD
+# Refuse occupied ports and non-loopback resolution before starting our own daemon.
+python3 - <<'PY'
+import ipaddress,socket
+sockets=[];seen=set()
+try:
+    for port in (5038,5584,5585):
+        rows=socket.getaddrinfo('localhost',port,type=socket.SOCK_STREAM)
+        if not rows or not all(ipaddress.ip_address(a[0]).is_loopback for _,_,_,_,a in rows):
+            raise ValueError('existing non-loopback local resolution')
+        for family,kind,proto,_,addr in rows:
+            key=(family,addr)
+            if key in seen:continue
+            seen.add(key)
+            s=socket.socket(family,kind,proto);sockets.append(s)
+            if family==socket.AF_INET6:s.setsockopt(socket.IPPROTO_IPV6,socket.IPV6_V6ONLY,1)
+            s.bind(addr)
+except (OSError,ValueError):
+    raise SystemExit('Private local emulator/ADB port occupied or unavailable.')
+finally:
+    for s in sockets:s.close()
+PY
+checked_runtime "$W/adb-start" timeout 30 "$ADB" start-server || fail 'Could not start private local ADB daemon.'
+ADB_OWNED=true
+checked_runtime "$W/adb-status" timeout 15 "$ADB" server-status || fail 'Private ADB daemon not responsive.'
+timeout 15 "$ADB" devices > "$W/adb-before" 2>&1 || fail 'Could not inventory private empty daemon.'
+python3 - "$W/adb-before" <<'PY'
+import pathlib,sys
+lines=[s.strip() for s in pathlib.Path(sys.argv[1]).read_text().splitlines() if s.strip()]
+if lines!=['List of devices attached']:
+    raise SystemExit('Unexpected preexisting ADB device or daemon output; refuse to continue.')
+PY
+launch_guest(){
+  "$EMU" -avd CutCI -port 5584 -accel on -gpu swiftshader -feature -Vulkan \
+    -no-window -no-audio -no-metrics -no-snapshot -wipe-data -no-boot-anim \
+    > "$W/emulator.log" 2>&1 &
+  EMUPID=$!
+}
+wait_guest(){
+  local deadline=$((SECONDS+300)) code
+  while ((SECONDS<deadline));do
+    if ! kill -0 "$EMUPID" 2>/dev/null;then
+      if wait "$EMUPID";then code=1;else code=$?;fi
+      return "$code"
+    fi
+    if [[ "$(timeout 5 "$ADB" -s "$SERIAL" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]] &&
+       timeout 8 "$ADB" -s "$SERIAL" shell pm path android >/dev/null 2>&1;then return 0;fi
+    sleep 2
+  done
+  return 124
+}
+launch_guest
+if wait_guest;then :;else
+  status=$?
+  # One retry only for allowlisted host loader failure, no guest or KVM bypass.
+  if repair_loader "$status" "$W/emulator.log";then launch_guest;wait_guest || fail 'Pinned guest did not boot after allowed host library repair.'
+  else fail 'Pinned hardware-accelerated API34 guest failed to boot; no fallback allowed.';fi
+fi
+timeout 15 "$ADB" devices > "$W/adb-after" 2>&1 || fail 'Could not verify exact sole guest.'
+python3 - "$W/adb-after" "$SERIAL" <<'PY'
+import pathlib,sys
+lines=[s.strip() for s in pathlib.Path(sys.argv[1]).read_text().splitlines() if s.strip()]
+if len(lines)!=2 or lines[0]!='List of devices attached' or lines[1].split()!=[sys.argv[2],'device']:
+    raise SystemExit('Expected exactly one explicitly created ready emulator.')
+PY
+adb_owned(){ timeout 15 "$ADB" -s "$SERIAL" "$@"; }
+[[ "$(adb_owned shell getprop ro.kernel.qemu | tr -d '\r')" == 1 &&
+   "$(adb_owned shell getprop ro.build.version.sdk | tr -d '\r')" == 34 &&
+   "$(adb_owned shell getprop ro.product.cpu.abi | tr -d '\r')" == x86_64 &&
+   "$(adb_owned shell getprop sys.boot_completed | tr -d '\r')" == 1 ]] || fail 'Actual booted owned guest did not match pinned API34 x86_64 emulator.'
+adb_owned shell input keyevent KEYCODE_WAKEUP >/dev/null
+adb_owned shell wm dismiss-keyguard >/dev/null
+python3 - "$W/boot.json" <<'PY'
+import json,pathlib,sys
+pathlib.Path(sys.argv[1]).write_text(json.dumps({'emulator':'37.4.5.0 (build_id 17302827)','guestApi':34,'guestAbi':'x86_64','kernelQemu':True,'kvmUsable':True,'onlyOwnedGuest':True})+'\n')
+PY
+record boot passed
+
+PHASE=instrumentation
+export CUT_QA_ADB="$ADB" CUT_QA_SERIAL="$SERIAL" CUT_QA_REPORT="$W/qualification"
+export CUT_QA_APP="$W/signed/app.apk" CUT_QA_TEST="$W/signed/test.apk"
+CUT_QA_APP_SHA256="$(sha256sum "$CUT_QA_APP" | cut -d' ' -f1)";export CUT_QA_APP_SHA256
+CUT_QA_TEST_SHA256="$(sha256sum "$CUT_QA_TEST" | cut -d' ' -f1)";export CUT_QA_TEST_SHA256
+result=0
+if bash "$CUT/qa/android/run-emulator-gate.sh" >"$W/qualification-run.log" 2>&1;then record instrumentation passed
+else record instrumentation failed;result=1;fi
+
+PHASE=source-after
+python3 "$CI/source_manifest.py" --tree "$W/tree" --out "$W/source-after.json"
+cmp -s "$W/source-before.json" "$W/source-after.json" || fail 'Reviewed source bytes, paths or modes changed during build/runtime.'
+record source-after passed
+if ((result!=0));then PHASE=instrumentation;exit "$result";fi
+# EXIT trap writes strict aggregate verified marker result and refuses success
+# unless actual native instrumentation plus signer/guest/source checks pass.

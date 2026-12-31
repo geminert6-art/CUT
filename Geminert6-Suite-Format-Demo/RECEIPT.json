@@ -1,0 +1,28 @@
+{
+  "cut-12s": {
+    "assets": 3,
+    "documents": 1,
+    "embeddedMedia": 3,
+    "logicalSha256": "ca37e140c5b96cb4d038be78cf4133f405a66e4644665f2b7c2cc4fe3c850fe7",
+    "manifestSha256": "8d962f9b97b7dad8223a46b0c91c4fabb43a9ed40411093f6ea86ec5df0d9d47",
+    "missing": 0,
+    "packageBytes": 2936087,
+    "packageSha256": "bd617840941e47fa76a36f9c854d4b78263595f640566770728ab16e9809ce07",
+    "projectId": "723333a4-26b5-4d90-8cc4-c0e6ee4ee2bb",
+    "revisionId": "c57a0a72-8a2f-4725-9552-88985b221bb9",
+    "title": "CUT \u2022 Twelve seconds"
+  },
+  "cut-12s-missing-c": {
+    "assets": 3,
+    "documents": 1,
+    "embeddedMedia": 2,
+    "logicalSha256": "ca37e140c5b96cb4d038be78cf4133f405a66e4644665f2b7c2cc4fe3c850fe7",
+    "manifestSha256": "296061d54aadddd23056f1e9a7c39f391d5409cba35acb1c9242e9c4ec34e0a5",
+    "missing": 1,
+    "packageBytes": 1763271,
+    "packageSha256": "b67c57b76c8a54ad56e953b9d19bbcbe65522ada06531d0a310d79fb0fef6e5b",
+    "projectId": "723333a4-26b5-4d90-8cc4-c0e6ee4ee2bb",
+    "revisionId": "c57a0a72-8a2f-4725-9552-88985b221bb9",
+    "title": "CUT \u2022 Twelve seconds"
+  }
+}

@@ -1,0 +1,396 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CUT timeline document major 1",
+  "description": "Structural only. Use the reference parser for exact rational, relational and source-interval validation; a schema pass is not decoder proof.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaMajor",
+    "profile",
+    "frameRate",
+    "width",
+    "height",
+    "sampleRate",
+    "sources",
+    "clips"
+  ],
+  "properties": {
+    "schemaMajor": {
+      "const": 1
+    },
+    "profile": {
+      "const": "cut.baseline.1"
+    },
+    "frameRate": {
+      "enum": [
+        {
+          "numerator": 30,
+          "denominator": 1
+        },
+        {
+          "numerator": 30000,
+          "denominator": 1001
+        }
+      ]
+    },
+    "width": {
+      "enum": [
+        1280,
+        1920
+      ]
+    },
+    "height": {
+      "enum": [
+        720,
+        1080
+      ]
+    },
+    "sampleRate": {
+      "const": 48000
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/source"
+      },
+      "maxItems": 256,
+      "minItems": 0
+    },
+    "clips": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/clip"
+      },
+      "maxItems": 4096,
+      "minItems": 0
+    },
+    "voiceover": {
+      "$ref": "#/$defs/voiceover"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "width": {
+            "const": 1280
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "height": {
+            "const": 720
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "height": {
+            "const": 1080
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "time": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "numerator",
+        "denominator"
+      ],
+      "properties": {
+        "numerator": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "denominator": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000000
+        }
+      }
+    },
+    "positive": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "numerator",
+        "denominator"
+      ],
+      "properties": {
+        "numerator": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "denominator": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000000
+        }
+      }
+    },
+    "uuid": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "video": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stream",
+        "codec",
+        "width",
+        "height",
+        "rotation",
+        "color",
+        "bitDepth",
+        "pixelAspect",
+        "timeBase",
+        "firstPts",
+        "duration",
+        "timing"
+      ],
+      "properties": {
+        "stream": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "codec": {
+          "type": "string",
+          "pattern": "^[a-z0-9_]{1,24}$"
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 4096,
+          "multipleOf": 2
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 4096,
+          "multipleOf": 2
+        },
+        "rotation": {
+          "enum": [
+            0,
+            90,
+            180,
+            270
+          ]
+        },
+        "color": {
+          "const": "bt709"
+        },
+        "bitDepth": {
+          "const": 8
+        },
+        "pixelAspect": {
+          "const": {
+            "numerator": 1,
+            "denominator": 1
+          }
+        },
+        "timeBase": {
+          "$ref": "#/$defs/positive"
+        },
+        "firstPts": {
+          "$ref": "#/$defs/time"
+        },
+        "duration": {
+          "$ref": "#/$defs/positive"
+        },
+        "timing": {
+          "enum": [
+            "cfr",
+            "vfr"
+          ]
+        },
+        "frameRate": {
+          "$ref": "#/$defs/positive"
+        },
+        "pts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/time"
+          },
+          "maxItems": 25000,
+          "minItems": 1
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "timing": {
+                "const": "cfr"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "frameRate"
+            ],
+            "not": {
+              "required": [
+                "pts"
+              ]
+            }
+          },
+          "else": {
+            "required": [
+              "pts"
+            ],
+            "not": {
+              "required": [
+                "frameRate"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "audio": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "stream",
+        "codec",
+        "channels",
+        "sampleRate",
+        "startOffset",
+        "duration"
+      ],
+      "properties": {
+        "stream": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "codec": {
+          "type": "string",
+          "pattern": "^[a-z0-9_]{1,24}$"
+        },
+        "channels": {
+          "enum": [
+            1,
+            2
+          ]
+        },
+        "sampleRate": {
+          "const": 48000
+        },
+        "startOffset": {
+          "$ref": "#/$defs/time"
+        },
+        "duration": {
+          "$ref": "#/$defs/positive"
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "assetId"
+      ],
+      "properties": {
+        "assetId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "video": {
+          "$ref": "#/$defs/video"
+        },
+        "audio": {
+          "$ref": "#/$defs/audio"
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "video"
+          ]
+        },
+        {
+          "required": [
+            "audio"
+          ]
+        }
+      ]
+    },
+    "clip": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "assetId",
+        "start",
+        "end",
+        "muted",
+        "gainMilliDb"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/uuid"
+        },
+        "assetId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "start": {
+          "$ref": "#/$defs/time"
+        },
+        "end": {
+          "$ref": "#/$defs/time"
+        },
+        "muted": {
+          "type": "boolean"
+        },
+        "gainMilliDb": {
+          "type": "integer",
+          "minimum": -60000,
+          "maximum": 12000
+        }
+      }
+    },
+    "voiceover": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "assetId",
+        "start",
+        "end",
+        "at",
+        "muted",
+        "gainMilliDb"
+      ],
+      "properties": {
+        "assetId": {
+          "$ref": "#/$defs/uuid"
+        },
+        "start": {
+          "$ref": "#/$defs/time"
+        },
+        "end": {
+          "$ref": "#/$defs/time"
+        },
+        "at": {
+          "$ref": "#/$defs/time"
+        },
+        "muted": {
+          "type": "boolean"
+        },
+        "gainMilliDb": {
+          "type": "integer",
+          "minimum": -60000,
+          "maximum": 12000
+        }
+      }
+    }
+  }
+}

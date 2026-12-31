@@ -1,0 +1,23 @@
+{
+ "$schema":"https://json-schema.org/draft/2020-12/schema","$id":"urn:geminert6:g6project:1:manifest","title":"G6 portable project envelope v1",
+ "description":"Structural shape. FORMAT.md specifies additional byte budgets, scalar Unicode, ID and member uniqueness, hash validation and logical projection.",
+ "type":"object","additionalProperties":false,
+ "required":["format","major","minor","projectId","revisionId","parents","title","ownerApp","documents","assets","requiredFeatures"],
+ "properties":{
+  "format":{"const":"g6.project"},"major":{"const":1},"minor":{"type":"integer","minimum":0,"maximum":65535},
+  "projectId":{"$ref":"#/$defs/uuid"},"revisionId":{"$ref":"#/$defs/uuid"},
+  "parents":{"type":"array","maxItems":2,"uniqueItems":true,"items":{"$ref":"#/$defs/uuid"}},
+  "title":{"$ref":"#/$defs/label"},"ownerApp":{"const":"cut"},
+  "documents":{"type":"array","maxItems":9999,"items":{"$ref":"#/$defs/document"}},
+  "assets":{"type":"array","maxItems":9999,"items":{"$ref":"#/$defs/asset"}},"requiredFeatures":{"const":[]},
+  "extensions":{"type":"object","maxProperties":64,"propertyNames":{"pattern":"^[a-z][a-z0-9-]{0,30}(\\.[a-z][a-z0-9-]{0,30}){1,4}$"},"additionalProperties":{"type":"boolean"}}
+ },"$defs":{
+  "uuid":{"type":"string","pattern":"^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"},
+  "digest":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+  "label":{"type":"string","minLength":1,"maxLength":256,"pattern":"^[^\\u0000-\\u001F\\u007F-\\u009F\\u202A-\\u202E\\u2066-\\u2069]+$"},
+  "document":{"type":"object","additionalProperties":false,"required":["id","kind","schemaMajor","sha256","bytes"],
+   "properties":{"id":{"$ref":"#/$defs/uuid"},"kind":{"const":"cut.timeline"},"schemaMajor":{"const":1},"sha256":{"$ref":"#/$defs/digest"},"bytes":{"type":"integer","minimum":2,"maximum":8388608}}},
+  "asset":{"type":"object","additionalProperties":false,"required":["id","label","mediaType","bytes","sha256","storage"],
+   "properties":{"id":{"$ref":"#/$defs/uuid"},"label":{"$ref":"#/$defs/label"},"mediaType":{"type":"string","pattern":"^[a-z][a-z0-9.+-]{0,31}/[a-z0-9][a-z0-9.+-]{0,63}$"},"bytes":{"type":"integer","minimum":0,"maximum":1073741824},"sha256":{"$ref":"#/$defs/digest"},"storage":{"enum":["embedded","missing"]}}}
+ }
+}

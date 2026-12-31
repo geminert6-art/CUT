@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "platform": "linux/amd64",
+  "goVersion": "go1.27.5",
+  "jdkVersion": "21.0.13.1",
+  "xMobile": "v0.0.0-20261210021432-8278c22f72ca",
+  "androidPlatform": "36 revision 2",
+  "androidBuildTools": "36.0.0",
+  "androidPlatformTools": "37.0.4",
+  "androidNDK": "28.2.13676358",
+  "emulator": "37.4.5.0 (build_id 17302827)",
+  "systemImage": "AOSP API34 default x86_64 revision 4",
+  "reference": "OfflineBridge-Android-Emulator-Round5-Reviewed.yml SHA256 0e1ada1d05e9b608783198fce146dfad4cfc7f2f754a7b111f2ef90ddd3eefa0",
+  "archives": [
+    {
+      "name": "go",
+      "file": "go1.27.5.linux-amd64.tar.gz",
+      "url": "https://dl.google.com/go/go1.27.5.linux-amd64.tar.gz",
+      "format": "tgz",
+      "dest": "go",
+      "sha256": "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91",
+      "bytes": 70771336
+    },
+    {
+      "name": "jdk",
+      "file": "OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz",
+      "url": "https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jdk_x64_linux_hotspot_21.0.13.1_2.tar.gz",
+      "format": "tgz",
+      "dest": "jdk",
+      "sha256": "bb8a93f9ae6e7a693b2b721e85dbeff26ae1a77447985a8d7afcdd9c7cf6222e",
+      "bytes": 207869899
+    },
+    {
+      "name": "android-platform",
+      "file": "platform-36_r02.zip",
+      "url": "https://dl.google.com/android/repository/platform-36_r02.zip",
+      "format": "zip",
+      "dest": "android-sdk/platforms/android-36",
+      "googleSha1": "2c1a80dd4d9f7d0e6dd336ec603d9b5c55a6f576",
+      "sha256": "37607369a28c5b640b3a7998868d45898ebcb777565a0e85f9acf36f29631d2e",
+      "bytes": 65878410
+    },
+    {
+      "name": "android-build-tools",
+      "file": "build-tools_r36_linux.zip",
+      "url": "https://dl.google.com/android/repository/build-tools_r36_linux.zip",
+      "format": "zip",
+      "dest": "android-sdk/build-tools/36.0.0",
+      "googleSha1": "b0b6376977657e8ad9b969bacf4093601da2c6fb",
+      "sha256": "5d9ac77fb6ff43d9da518a337b4fcf8f9097113df531d99ccefe80ef7ce8250b",
+      "bytes": 63737259
+    },
+    {
+      "name": "android-platform-tools",
+      "file": "platform-tools_r37.0.4-linux.zip",
+      "url": "https://dl.google.com/android/repository/platform-tools_r37.0.4-linux.zip",
+      "format": "zip",
+      "dest": "android-sdk/platform-tools",
+      "googleSha1": "ea47cb02c83c6194957d618fe62c3d68bccd7f38",
+      "sha256": "dc3b78d8707b2163a510bc6a4715315e7735df71282d5112544fceeb96ad9ec8",
+      "bytes": 9562182
+    },
+    {
+      "name": "android-ndk",
+      "file": "android-ndk-r28c-linux.zip",
+      "url": "https://dl.google.com/android/repository/android-ndk-r28c-linux.zip",
+      "format": "zip",
+      "dest": "android-sdk/ndk/28.2.13676358",
+      "googleSha1": "a7b54a5de87fecd125a17d54f73c446199e72a64",
+      "sha256": "dfb20d396df28ca02a8c708314b814a4d961dc9074f9a161932746f815aa552f",
+      "bytes": 722261334
+    },
+    {
+      "name": "android-emulator",
+      "file": "emulator-linux_x64-17302827.zip",
+      "url": "https://dl.google.com/android/repository/emulator-linux_x64-17302827.zip",
+      "format": "zip",
+      "dest": "android-sdk/emulator",
+      "googleSha1": "353722f5ea175d007df3dab42df06b362f51bead",
+      "sha256": "8dc2bcac4b39dc9b20b6245e0e427975fc33b6053580d7752c1353fa90c73d23",
+      "bytes": 353694848
+    },
+    {
+      "name": "android-api34-image",
+      "file": "x86_64-34_r04.zip",
+      "url": "https://dl.google.com/android/repository/sys-img/android/x86_64-34_r04.zip",
+      "format": "zip",
+      "dest": "android-sdk/system-images/android-34/default/x86_64",
+      "googleSha1": "5f6a249f9bc3b1b4c459b13ce2eb646c9680bed1",
+      "sha256": "b57f6386af25b0fe5488e77196b43c03778c6760e6f4311611d090391b9cb2b3",
+      "bytes": 720747116
+    }
+  ]
+}

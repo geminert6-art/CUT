@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+"""Validate exact signed synthetic CUT app and qualification APKs; summary only."""
+from __future__ import annotations
+import argparse
+import hashlib
+import json
+import pathlib
+import re
+import struct
+import subprocess
+import sys
+import zipfile
+
+
+def require(ok, message):
+    if not ok:raise RuntimeError(message)
+
+
+def checked(args):
+    p=subprocess.run([str(x) for x in args],stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,timeout=90,check=False)
+    require(p.returncode==0,"APK verification tool failed: "+pathlib.Path(args[0]).name)
+    return p.stdout
+
+
+def sha(path):
+    h=hashlib.sha256()
+    with path.open("rb") as f:
+        for b in iter(lambda:f.read(1<<20),b""):h.update(b)
+    return h.hexdigest()
+
+
+def signer(text, scheme):
+    fps=re.findall(r"^Signer #1 certificate SHA-256 digest: ([0-9a-f]{64})\s*$",text,re.M)
+    counts=re.findall(r"^Number of signers:\s*(\d+)\s*$",text,re.M)
+    require(counts==["1"] and len(fps)==1,"expected exactly one APK signer")
+    require(re.search(r"^Signer #1 certificate DN:.*\bCN=CUT Disposable CI QA\b",text,re.M) is not None,"unexpected signer identity label")
+    require(re.search(r"^Verified using "+scheme+r" scheme \(APK Signature Scheme "+scheme+r"\): true\s*$",text,re.M) is not None,"required signature scheme verification failed")
+    return fps[0]
+
+
+def validate_badging(txt, package):
+    require(re.findall(r"^package:\s+name='([^']+)'",txt,re.M)==[package],"unexpected APK package ID")
+    require(re.findall(r"^minSdkVersion:\s*'(\d+)'\s*$",txt,re.M)==["28"],"minimum SDK not 28")
+    require(re.findall(r"^targetSdkVersion:\s*'(\d+)'\s*$",txt,re.M)==["36"],"target SDK not 36")
+    require("application-debuggable" not in txt,"APK unexpectedly debuggable")
+
+
+def validate_permissions(txt, package):
+    lines=[x.strip() for x in txt.splitlines() if x.strip()]
+    require(lines==["package: "+package],"unexpected declared APK permissions")
+
+
+def validate_elf(b,machine):
+    require(len(b)>=64 and b[:7]==b"\x7fELF\x02\x01\x01","native library not 64-bit little-endian ELF")
+    typ,arch=struct.unpack_from("<HH",b,16)
+    require(typ==3 and arch==machine,"unexpected native ELF architecture/type")
+    phoff,=struct.unpack_from("<Q",b,32)
+    entsize,num=struct.unpack_from("<HH",b,54)
+    require(entsize==56 and 0<num<=512 and phoff+entsize*num<=len(b),"invalid native program header table")
+    loads=0
+    for i in range(num):
+        ptype,_,offset,vaddr,_,filesz,memsz,align=struct.unpack_from("<IIQQQQQQ",b,phoff+i*entsize)
+        if ptype==1: # PT_LOAD
+            loads+=1
+            require(align>=16384 and align&(align-1)==0 and offset%align==vaddr%align and filesz<=memsz and offset+filesz<=len(b),
+                    "native load segment is not valid >=16KiB aligned")
+    require(loads>0,"ELF contains no loadable segments")
+
+
+def actual(bt,app,test):
+    results={}
+    fps=[]
+    for p,package in ((app,"org.geminert6.cut"),(test,"org.geminert6.cut.qualification")):
+        require(p.is_file() and not p.is_symlink() and 0<p.stat().st_size<=128<<20,"bounded regular signed QA APK required")
+        checked([bt/"zipalign","-c","-P","16","4",p])
+        # API 28+ selects v3; separately check v2 on the crypto verifier's
+        # 24–27 range. This does not claim CUT supports those Android releases.
+        v3=checked([bt/"apksigner","verify","--min-sdk-version","28","--verbose","--print-certs",p])
+        v2=checked([bt/"apksigner","verify","--min-sdk-version","24","--max-sdk-version","27","--verbose","--print-certs",p])
+        a,b=signer(v3,"v3"),signer(v2,"v2")
+        require(a==b,"signature scheme signer mismatch")
+        fps.append(a)
+        badging=checked([bt/"aapt2","dump","badging",p]);validate_badging(badging,package)
+        validate_permissions(checked([bt/"aapt2","dump","permissions",p]),package)
+        with zipfile.ZipFile(p) as z:
+            names=z.namelist()
+            info=z.infolist()
+            require(0<len(names)<=10000 and len(names)==len(set(names)) and
+                    all(i.file_size<=64<<20 and i.compress_type in (zipfile.ZIP_STORED,zipfile.ZIP_DEFLATED) for i in info) and
+                    sum(i.file_size for i in info)<=256<<20,"APK member budget, duplicates, or compression unsupported")
+            require(z.testzip() is None,"APK ZIP CRC failure")
+            if p==app:
+                require("launchable-activity: name='org.geminert6.cut.MainActivity'" in badging,"application launcher missing")
+                expected={"lib/arm64-v8a/libgojni.so":183,"lib/x86_64/libgojni.so":62}
+                libs={n for n in names if re.fullmatch(r"lib/[^/]+/[^/]+\.so",n)}
+                require(libs==set(expected),"expected exactly arm64 and x86_64 native bridge libraries")
+                for n,m in expected.items():
+                    require(1<=z.getinfo(n).file_size<=64<<20,"native library budget exceeded")
+                    validate_elf(z.read(n),m)
+            else:
+                require("assets/silent.mp4" in names and "assets/tone.mp4" in names,"synthetic qualification media missing")
+                xml=checked([bt/"aapt2","dump","xmltree",p,"--file","AndroidManifest.xml"])
+                require(len(re.findall(r"^\s*E: instrumentation\b",xml,re.M))==1 and
+                        re.search(r'android:name\([^)]*\)="org\.geminert6\.cut\.NativeQualification"',xml) is not None and
+                        re.search(r'android:targetPackage\([^)]*\)="org\.geminert6\.cut"',xml) is not None,
+                        "qualification instrumentation runner/target mismatch")
+    require(fps[0]==fps[1],"app/test QA signer differs")
+    return {"appSha256":sha(app),"testSha256":sha(test),"sameDisposableSigner":True,
+            "signatureSchemes":["v2","v3"],"minSdk":28,"targetSdk":36,
+            "appAbis":["arm64-v8a","x86_64"],"nativeLoadAlignmentAtLeast16384":True,
+            "zipAlignmentVerified":True,"noDeclaredAppOrTestPermissions":True,
+            "instrumentationRunner":"org.geminert6.cut.qualification/org.geminert6.cut.NativeQualification"}
+
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    for n in ("build-tools","app","test","out"):p.add_argument("--"+n,type=pathlib.Path,required=True)
+    a=p.parse_args();v=actual(a.build_tools.resolve(),a.app.absolute(),a.test.absolute())
+    with a.out.open("x") as f:json.dump(v,f,sort_keys=True,indent=2);f.write("\n")
+    print("Matched disposable signer, actual APK signatures/SDK/ABIs/16KiB ELF and ZIP alignment, no permissions, qualification runner verified.")
+
+if __name__=="__main__":
+    try:main()
+    except RuntimeError as e:sys.exit(str(e))

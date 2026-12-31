@@ -1,0 +1,28 @@
+# Local app state, secrets, compiled packages, developer toolchains/caches
+.env
+.env.*
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.apk
+*.aab
+*.ipa
+*.exe
+*.app/
+*.aar
+*.xcframework/
+*.idsig
+.toolchain/
+node_modules/
+__pycache__/
+*.pyc
+*.log
+*.tmp
+build/
+dist/
+out/
+.cut-work/
+# Reviewed original synthetic .g6project test fixtures may be committed.
