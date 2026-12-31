@@ -34,5 +34,11 @@ for target in app test; do
       --v3-signing-enabled true --v4-signing-enabled false --out "$OUT/$target.apk" "$source" \
       >"$KEYDIR/sign-$target.log" 2>&1 || { echo "Disposable QA signing failed: $target" >&2; exit 1; }
 done
-python3 "$HERE/verify_apks.py" --build-tools "$ANDROID_BUILD_TOOLS" --app "$OUT/app.apk" --test "$OUT/test.apk" --out "$REPORT"
+args=()
+case "${CUT_ANDROID_SOFTWARE_UI_QA:-0}" in
+  0) ;;
+  1) args+=(--software-ui) ;;
+  *) echo 'Unknown software UI QA signature verification flag.' >&2;exit 1 ;;
+esac
+python3 "$HERE/verify_apks.py" "${args[@]}" --build-tools "$ANDROID_BUILD_TOOLS" --app "$OUT/app.apk" --test "$OUT/test.apk" --out "$REPORT"
 # EXIT trap removes key, password and private signing logs even on failure.

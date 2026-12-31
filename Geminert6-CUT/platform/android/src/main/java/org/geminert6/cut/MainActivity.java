@@ -136,7 +136,7 @@ public final class MainActivity extends Activity {
     private void showProjects(){
         if(!ensure())return;run("Loading private projects",()->new JSONArray(store.list()),all->{
             projects=all;String[] names=new String[all.length()+1];names[0]="+ Create a new project";for(int i=0;i<all.length();i++)names[i+1]=all.getJSONObject(i).getString("title");
-            new AlertDialog.Builder(this).setTitle("Private projects").setItems(names,(dlg,n)->{if(n==0)createProject();else{JSONObject item=all.optJSONObject(n-1);switchProject(item.optString("id"));}}).setNeutralButton("Video lab",(d,n)->startActivity(new Intent(this,HighProfileLabActivity.class))).setNegativeButton("Close",null).show();
+            new AlertDialog.Builder(this).setTitle("Private projects").setItems(names,(dlg,n)->{if(n==0)createProject();else{JSONObject item=all.optJSONObject(n-1);switchProject(item.optString("id"));}}).setNeutralButton("Experimental editor",(d,n)->startActivity(new Intent(this,HighProfileLabActivity.class))).setNegativeButton("Close",null).show();
         });
     }
     private void createProject(){EditText name=new EditText(this);name.setText("Untitled Cut");name.setSingleLine(true);new AlertDialog.Builder(this).setTitle("New project").setView(name).setPositiveButton("Create",(d,w)->{String chosen=name.getText().toString();run("Creating project",()->{String id=store.create(chosen);Project next=store.open(id);JSONObject state=new JSONObject(next.state());project=next;return state;},this::opened);}).setNegativeButton("Cancel",null).show();}

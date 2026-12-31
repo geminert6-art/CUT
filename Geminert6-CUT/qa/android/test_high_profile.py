@@ -203,13 +203,14 @@ else:raise SystemExit(19)
                 result=json.loads((report/"qualification.json").read_text())
                 self.assertEqual(result["passed"],expected)
                 self.assertEqual(result["cases"]["2160p240"]["result"],("passed" if expected else ("unsupported" if label=="unsupported" else "not-run")))
-    def test_exact_three_runners_same_target(self):
+    def test_exact_four_runners_same_target(self):
         def entry(name,target="org.geminert6.cut"):
             return '      E: instrumentation (line=4)\n        A: http://schemas.android.com/apk/res/android:name(0x01010003)="'+name+'"\n        A: http://schemas.android.com/apk/res/android:targetPackage(0x01010021)="'+target+'"\n'
         r0=entry("org.geminert6.cut.NativeQualification");high=entry("org.geminert6.cut.HighProfileNativeQualification")
         sw=entry("org.geminert6.cut.SoftwareOnlyNativeQualification")
-        self.assertEqual(len(validate_instrumentation(r0+high+sw)),3)
-        for xml in (r0,high,r0+r0,r0+high,r0+entry("org.geminert6.cut.HighProfileNativeQualification","wrong.target")+sw,r0+high+entry("unreviewed"),r0+high+sw+entry("unreviewed")):
+        ui=entry("org.geminert6.cut.SoftwareUiEditorQualification")
+        self.assertEqual(len(validate_instrumentation(r0+high+sw+ui)),4)
+        for xml in (r0,high,r0+r0,r0+high,r0+high+sw,r0+entry("org.geminert6.cut.HighProfileNativeQualification","wrong.target")+sw+ui,r0+high+sw+entry("unreviewed"),r0+high+sw+ui+entry("unreviewed")):
             with self.assertRaises(RuntimeError):validate_instrumentation(xml)
 
 if __name__=="__main__":unittest.main()

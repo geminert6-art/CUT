@@ -20,9 +20,29 @@ export GOFLAGS="-mod=mod -buildvcs=false"
 (cd "$HERE/bridge" && gomobile bind -target="${CUT_ANDROID_TARGETS:-android/arm64,android/amd64}" -androidapi 28 -o "$work/cutnative.aar" .)
 unzip -p "$work/cutnative.aar" classes.jar > "$work/bridge.jar"
 "$BT/aapt2" compile --dir "$HERE/src/main/res" -o "$work/res.zip"
-mkdir -p "$work/gen" "$work/java" "$work/dex"
-"$BT/aapt2" link -I "$ANDROID_JAR" --manifest "$HERE/src/main/AndroidManifest.xml" --java "$work/gen" --min-sdk-version 28 --target-sdk-version 36 -o "$work/resources.apk" "$work/res.zip"
+mkdir -p "$work/gen/org/geminert6/cut" "$work/java" "$work/dex"
+QA_EDITOR="${CUT_ANDROID_SOFTWARE_UI_QA:-0}"
+case "$QA_EDITOR" in
+  0) QA_BOOL=false; APP_MANIFEST="$HERE/src/main/AndroidManifest.xml" ;;
+  1)
+    [[ "${CUT_ANDROID_WITH_TESTS:-0}" == 1 && "${CUT_ANDROID_HIGH_FIXTURES:-0}" == 0 ]] || {
+      echo 'Software-only UI is restricted to a separate base-fixture qualification APK build.' >&2;exit 1; }
+    QA_BOOL=true;APP_MANIFEST="$work/software-ui-manifest.xml"
+    python3 - "$HERE/src/main/AndroidManifest.xml" "$APP_MANIFEST" <<'PYMANIFEST'
+from pathlib import Path
+import sys
+src=Path(sys.argv[1]).read_text()
+assert src.count(" </application>")==1
+provider='  <provider android:name=".SoftwareUiFixtureProvider" android:authorities="org.geminert6.cut.qa.fixture" android:exported="false" android:grantUriPermissions="false"/>\n'
+Path(sys.argv[2]).write_text(src.replace(" </application>",provider+" </application>"))
+PYMANIFEST
+    ;;
+  *) echo 'Unknown software-only UI qualification flag.' >&2;exit 1 ;;
+esac
+printf 'package org.geminert6.cut;\nfinal class HighProfileQaBuild { static final boolean SOFTWARE_EDITOR_QA = %s; }\n' "$QA_BOOL" > "$work/gen/org/geminert6/cut/HighProfileQaBuild.java"
+"$BT/aapt2" link -I "$ANDROID_JAR" --manifest "$APP_MANIFEST" --java "$work/gen" --min-sdk-version 28 --target-sdk-version 36 -o "$work/resources.apk" "$work/res.zip"
 mapfile -d '' java_src < <(find "$HERE/src/main/java" "$work/gen" -name '*.java' -print0)
+if [[ "$QA_EDITOR" == 1 ]];then java_src+=("$HERE/tests/qaapp/SoftwareUiFixtureProvider.java");fi
 "$JAVA_HOME/bin/javac" --release 8 -cp "$ANDROID_JAR:$work/bridge.jar" -d "$work/java" "${java_src[@]}"
 "$JAVA_HOME/bin/jar" --create --file "$work/app.jar" -C "$work/java" .
 "$BT/d8" --min-api 28 --lib "$ANDROID_JAR" --output "$work/dex" "$work/app.jar" "$work/bridge.jar"
@@ -48,7 +68,7 @@ unzip -l "$OUT/CUT-android-unsigned.apk" > "$OUT/APK-CONTENTS.txt"
 if test "${CUT_ANDROID_WITH_TESTS:-0}" = 1; then
     "$HERE/tests/device/make-fixtures.sh" "$work/fixtures"
     mkdir "$work/test-classes" "$work/test-dex"
-    "$JAVA_HOME/bin/javac" --release 8 -cp "$ANDROID_JAR:$work/bridge.jar:$work/app.jar" -d "$work/test-classes" "$HERE/tests/device/NativeQualification.java" "$HERE/tests/device/HighProfileNativeQualification.java" "$HERE/tests/device/SoftwareOnlyNativeQualification.java"
+    "$JAVA_HOME/bin/javac" --release 8 -cp "$ANDROID_JAR:$work/bridge.jar:$work/app.jar" -d "$work/test-classes" "$HERE/tests/device/NativeQualification.java" "$HERE/tests/device/HighProfileNativeQualification.java" "$HERE/tests/device/SoftwareOnlyNativeQualification.java" "$HERE/tests/device/SoftwareUiEditorQualification.java"
     "$JAVA_HOME/bin/jar" --create --file "$work/test.jar" -C "$work/test-classes" .
     "$BT/d8" --min-api 28 --lib "$ANDROID_JAR" --classpath "$work/app.jar" --classpath "$work/bridge.jar" --output "$work/test-dex" "$work/test.jar"
     "$BT/aapt2" link -I "$ANDROID_JAR" --manifest "$HERE/tests/device/AndroidManifest.xml" --min-sdk-version 28 --target-sdk-version 36 -A "$work/fixtures" -o "$work/test-resources.apk"

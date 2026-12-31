@@ -85,6 +85,8 @@ def finish_summary(path,status):
             gate["720p30Qualified"]=False;gate["2160p240Qualified"]=False;gate["passed"]=False
         if isinstance(gate,dict) and "720p30SoftwareOnlyQualified" in gate:
             gate["720p30SoftwareOnlyQualified"]=False;gate["hardwareQualified"]=False;gate["passed"]=False
+        if isinstance(gate,dict) and "softwareOnlyUiQualified" in gate:
+            gate["softwareOnlyUiQualified"]=False;gate["syntheticContentResolverQualified"]=False;gate["hardwareQualified"]=False;gate["passed"]=False
     temp=path.with_name(".summary-cleanup.pending")
     made=False
     try:

@@ -57,7 +57,7 @@ final class HighProfileCodecs {
         return w == 1280 && h == 720 && rate != null && rate.num == 30 && rate.den == 1;
     }
 
-    private static void requireSoftwareGuest(int w, int h, HighProfileClock.Rate rate) throws IOException {
+    static void requireSoftwareGuest(int w, int h, HighProfileClock.Rate rate) throws IOException {
         if (!supportedSoftwareProfile(w, h, rate) || Build.VERSION.SDK_INT != 34
                 || Build.SUPPORTED_ABIS.length == 0 || !"x86_64".equals(Build.SUPPORTED_ABIS[0])
                 || !("ranchu".equals(Build.HARDWARE) || "goldfish".equals(Build.HARDWARE)))

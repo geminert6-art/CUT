@@ -67,7 +67,7 @@ def validate_elf(b,machine):
     require(loads>0,"ELF contains no loadable segments")
 
 
-NATIVE_RUNNERS = {"org.geminert6.cut.NativeQualification", "org.geminert6.cut.HighProfileNativeQualification", "org.geminert6.cut.SoftwareOnlyNativeQualification"}
+NATIVE_RUNNERS = {"org.geminert6.cut.NativeQualification", "org.geminert6.cut.HighProfileNativeQualification", "org.geminert6.cut.SoftwareOnlyNativeQualification", "org.geminert6.cut.SoftwareUiEditorQualification"}
 
 def validate_instrumentation(xml):
     starts=list(re.finditer(r"(?m)^([ \t]*)E: instrumentation\b[^\n]*$",xml))
@@ -84,11 +84,29 @@ def validate_instrumentation(xml):
         require(len(name)==1 and name[0] in NATIVE_RUNNERS and name[0] not in names and target==["org.geminert6.cut"],
                 "qualification instrumentation runner/target mismatch")
         names.add(name[0])
-    require(names==NATIVE_RUNNERS,"required R0 and high-profile runners differ")
+    require(names==NATIVE_RUNNERS,"required exact four runner identities differ")
     return names
 
 
-def actual(bt,app,test):
+def validate_qa_provider(xml,expected):
+    starts=list(re.finditer(r"(?m)^([ \t]*)E: provider\b[^\n]*$",xml))
+    require(len(starts)==(1 if expected else 0),"unexpected QA-only provider registration")
+    if not expected:return False
+    m=starts[0];indentation=len(m.group(1));lines=[]
+    for line in xml[m.end():].splitlines():
+        if re.match(r"^\s*E:",line) and len(line)-len(line.lstrip())<=indentation:break
+        lines.append(line)
+    block="\n".join(lines)
+    attrs=re.findall(r'android:([A-Za-z]+)\([^)]*\)=([^\n]+)',block)
+    require(len(attrs)==4 and {n for n,_ in attrs}=={"name","exported","authorities","grantUriPermissions"},"unexpected QA provider attributes")
+    require(re.findall(r'android:name\([^)]*\)="([^"]+)"',block)==[".SoftwareUiFixtureProvider"],"unexpected QA provider class")
+    require(re.findall(r'android:authorities\([^)]*\)="([^"]+)"',block)==["org.geminert6.cut.qa.fixture"],"unexpected QA provider authority")
+    require(re.findall(r'android:exported\([^)]*\)=([^\s]+)',block)==["false"] and
+            re.findall(r'android:grantUriPermissions\([^)]*\)=([^\s]+)',block)==["false"],"QA provider must remain app-private")
+    return True
+
+
+def actual(bt,app,test,software_ui=False):
     results={}
     fps=[]
     for p,package in ((app,"org.geminert6.cut"),(test,"org.geminert6.cut.qualification")):
@@ -112,6 +130,8 @@ def actual(bt,app,test):
             require(z.testzip() is None,"APK ZIP CRC failure")
             if p==app:
                 require("launchable-activity: name='org.geminert6.cut.MainActivity'" in badging,"application launcher missing")
+                xml=checked([bt/"aapt2","dump","xmltree",p,"--file","AndroidManifest.xml"])
+                provider_private=validate_qa_provider(xml,software_ui)
                 expected={"lib/arm64-v8a/libgojni.so":183,"lib/x86_64/libgojni.so":62}
                 libs={n for n in names if re.fullmatch(r"lib/[^/]+/[^/]+\.so",n)}
                 require(libs==set(expected),"expected exactly arm64 and x86_64 native bridge libraries")
@@ -129,13 +149,16 @@ def actual(bt,app,test):
             "zipAlignmentVerified":True,"noDeclaredAppOrTestPermissions":True,
             "instrumentationRunner":"org.geminert6.cut.qualification/org.geminert6.cut.NativeQualification",
             "highProfileInstrumentationRunner":"org.geminert6.cut.qualification/org.geminert6.cut.HighProfileNativeQualification",
-            "softwareOnlyInstrumentationRunner":"org.geminert6.cut.qualification/org.geminert6.cut.SoftwareOnlyNativeQualification"}
+            "softwareOnlyInstrumentationRunner":"org.geminert6.cut.qualification/org.geminert6.cut.SoftwareOnlyNativeQualification",
+            "softwareUiInstrumentationRunner":"org.geminert6.cut.qualification/org.geminert6.cut.SoftwareUiEditorQualification",
+            "softwareUiQaBuild":software_ui,"softwareUiFixtureProviderPrivate":provider_private}
 
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     for n in ("build-tools","app","test","out"):p.add_argument("--"+n,type=pathlib.Path,required=True)
-    a=p.parse_args();v=actual(a.build_tools.resolve(),a.app.absolute(),a.test.absolute())
+    p.add_argument("--software-ui",action="store_true")
+    a=p.parse_args();v=actual(a.build_tools.resolve(),a.app.absolute(),a.test.absolute(),a.software_ui)
     with a.out.open("x") as f:json.dump(v,f,sort_keys=True,indent=2);f.write("\n")
     print("Matched disposable signer, actual APK signatures/SDK/ABIs/16KiB ELF and ZIP alignment, no permissions, qualification runner verified.")
 

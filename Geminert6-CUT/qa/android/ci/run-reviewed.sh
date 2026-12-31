@@ -21,10 +21,12 @@ REPORT="$RUNNER_TEMP/cut-android-summary"
 [[ ! -e "$REPORT" && ! -L "$REPORT" ]] || fail 'Choose fresh runner report location.'
 mkdir -m 700 "$REPORT"
 MODE="${CUT_QA_MODE:-r0}"
+export CUT_ANDROID_SOFTWARE_UI_QA=0
 case "$MODE" in
   r0) AGGREGATE=aggregate.py; export CUT_ANDROID_HIGH_FIXTURES=0 ;;
   high-profile) AGGREGATE=aggregate_high.py; export CUT_ANDROID_HIGH_FIXTURES=1 ;;
   software-only) AGGREGATE=aggregate_software.py; export CUT_ANDROID_HIGH_FIXTURES=0 ;;
+  software-ui) AGGREGATE=aggregate_software_ui.py; export CUT_ANDROID_HIGH_FIXTURES=0 CUT_ANDROID_SOFTWARE_UI_QA=1 ;;
   *) fail 'Unrecognized fixed Android QA mode.' ;;
 esac
 export CUT_QA_MODE="$MODE"
@@ -146,7 +148,7 @@ for module in "$CUT/platform/android/bridge" "$CUT/bundle" "$SUITE"; do
   (cd "$module" && private_step 'Go module checksum verification' "$W/module.log" go mod verify)
 done
 private_step 'MediaContract/Go bridge host tests' "$W/host-tests.log" bash "$CUT/platform/android/tests/run-host.sh"
-if [[ "$MODE" == high-profile || "$MODE" == software-only ]];then
+if [[ "$MODE" == high-profile || "$MODE" == software-only || "$MODE" == software-ui ]];then
   # The archived build tree deliberately has no .github directory. Read
   # only these two exact reviewed workflow blobs from the checked commit
   # into a separate private folder; the static test must still compare
@@ -161,8 +163,10 @@ if [[ "$MODE" == high-profile || "$MODE" == software-only ]];then
   done
   if [[ "$MODE" == high-profile ]];then
     private_step 'High-profile evidence parser unit tests' "$W/high-parser.log" env CUT_QA_WORKFLOW_SOURCE_ROOT="$WORKFLOW_REVIEW" python3 "$CUT/qa/android/test_high_profile.py"
-  else
+  elif [[ "$MODE" == software-only ]];then
     private_step 'Software-only evidence parser unit tests' "$W/software-parser.log" env CUT_QA_WORKFLOW_SOURCE_ROOT="$WORKFLOW_REVIEW" python3 "$CUT/qa/android/test_software_profile.py"
+  else
+    private_step 'Separate software UI evidence parser unit tests' "$W/software-ui-parser.log" env CUT_QA_WORKFLOW_SOURCE_ROOT="$WORKFLOW_REVIEW" python3 "$CUT/qa/android/test_software_ui.py"
   fi
   private_step 'High-profile host-only clock and buffer checks' "$W/high-host.log" bash "$CUT/platform/android/tests/run-high-profile-host.sh"
 fi

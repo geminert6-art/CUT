@@ -3,5 +3,6 @@
  <application android:label="CUT native qualification" android:allowBackup="false"/>
  <instrumentation android:name="org.geminert6.cut.NativeQualification" android:targetPackage="org.geminert6.cut" android:label="CUT real native qualification"/>
  <instrumentation android:name="org.geminert6.cut.HighProfileNativeQualification" android:targetPackage="org.geminert6.cut" android:label="CUT separate hardware video candidate"/>
- <instrumentation android:name="org.geminert6.cut.SoftwareOnlyNativeQualification" android:targetPackage="org.geminert6.cut" android:label="CUT separate software-only emulator QA"/>
+ <instrumentation android:name="org.geminert6.cut.SoftwareOnlyNativeQualification" android:targetPackage="org.geminert6.cut" android:label="CUT software-only emulator media qualification"/>
+ <instrumentation android:name="org.geminert6.cut.SoftwareUiEditorQualification" android:targetPackage="org.geminert6.cut" android:label="CUT software-only editor UI qualification"/>
 </manifest>
