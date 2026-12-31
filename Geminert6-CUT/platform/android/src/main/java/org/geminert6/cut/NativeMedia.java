@@ -138,15 +138,35 @@ final class NativeMedia {
             if(first<16||first>file.length()||type!=0x66747970)throw fail("The selected file is not a qualified MP4 (FTYP header required).");
         }
     }
-    static JSONObject probe(File file,String id,File pcm,AtomicBoolean stop)throws Exception {
-        checkMp4(file); MediaExtractor ex=open(file);boolean hasAudio;long audioDuration=0;
+    static final class AacClockEvidence {
+        String failedLine;
+        static long bounded(long v,long lo,long hi,long absent){return v>=lo&&v<=hi?v:absent;}
+        void reject(long declared,Counts c,boolean dp,int delay,boolean pp,int padding,AacEditProof proof){
+            failedLine="CUT_AAC_CLOCK_V1 declaredUs="+bounded(declared,0,130000000,-1)+" decodedSamples="+bounded(c.samples,0,6000000,-1)
+                +" firstOffset="+bounded(c.audioOffset,-6000000,6000000,-6000001)+" delayPresent="+(dp?1:0)+" delay="+bounded(delay,0,6000000,-1)
+                +" paddingPresent="+(pp?1:0)+" padding="+bounded(padding,0,6000000,-1)+" codedSamples="+(proof==null?-1:proof.coded)
+                +" presentationSamples="+(proof==null?-1:proof.present)+" editStart="+(proof==null?-1:proof.start);
+        }
+    }
+    static JSONObject probe(File file,String id,File pcm,AtomicBoolean stop)throws Exception {return probe(file,id,pcm,stop,null);}
+    static JSONObject probe(File file,String id,File pcm,AtomicBoolean stop,AacClockEvidence evidence)throws Exception {
+        if(evidence!=null)evidence.failedLine=null;
+        checkMp4(file); MediaExtractor ex=open(file);boolean hasAudio;long audioDuration=0;boolean dp=false,pp=false;int delay=-1,padding=-1;
         try{if(ex.getTrackCount()!=1&&ex.getTrackCount()!=2)throw fail("Select a single video track and at most one audio track.");
             checkVideo(ex.getTrackFormat(0));hasAudio=ex.getTrackCount()==2;
-            if(hasAudio){MediaFormat af=ex.getTrackFormat(1);checkAudio(af);audioDuration=af.containsKey(MediaFormat.KEY_DURATION)?af.getLong(MediaFormat.KEY_DURATION):-1;}
+            if(hasAudio){MediaFormat af=ex.getTrackFormat(1);checkAudio(af);audioDuration=af.containsKey(MediaFormat.KEY_DURATION)?af.getLong(MediaFormat.KEY_DURATION):-1;
+                dp=af.containsKey(MediaFormat.KEY_ENCODER_DELAY);pp=af.containsKey(MediaFormat.KEY_ENCODER_PADDING);delay=dp?af.getInteger(MediaFormat.KEY_ENCODER_DELAY):-1;padding=pp?af.getInteger(MediaFormat.KEY_ENCODER_PADDING):-1;}
         }finally{ex.release();}
         long frames=video(file,true,stop,null);
         Counts audio=hasAudio?audio(file,1,pcm,stop):new Counts();
-        if(hasAudio&&!clock(audioDuration,audio.samples,SR))throw fail("Native decoded audio duration differs from the declared presentation; a codec/priming-qualified conversion is required.");
+        if(hasAudio&&(audioDuration<0||!clock(audioDuration,audio.samples,SR)||(dp&&delay!=0)||(pp&&padding!=0))){
+            AacEditProof proof=null;try{proof=AacEditProof.read(file);}catch(IOException unsupported){/* fail closed below */}
+            if(proof==null||!proof.admits(audioDuration,audio.samples,audio.audioOffset,dp,delay,pp,padding)){
+                if(evidence!=null)evidence.reject(audioDuration,audio,dp,delay,pp,padding,proof);
+                throw fail("Native decoded audio duration differs from the declared presentation; a codec/priming-qualified conversion is required.");
+            }
+            audio.audioOffset=0; // Exact single edit begins at movie zero; retain actual presented PCM.
+        }
         return new JSONObject().put("assetId",id).put("width",W).put("height",H).put("videoStream",0).put("frames",frames)
                 .put("audioStream",hasAudio?1:0).put("audioChannels",audio.channels).put("audioSamples",audio.samples)
                 .put("audioCodec",hasAudio?"aac":"").put("audioOffsetSamples",audio.audioOffset);

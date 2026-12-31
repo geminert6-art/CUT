@@ -22,6 +22,7 @@ public final class NativeQualification extends Instrumentation {
  }
  @Override public void onStart(){
   Bundle report=new Bundle();
+  NativeMedia.AacClockEvidence evidence=new NativeMedia.AacClockEvidence();
   try{
    File root=new File(getTargetContext().getNoBackupFilesDir(),"cut-native-qualification-"+UUID.randomUUID());need(root.mkdir(),"private fixture dir unavailable");
    // Ordinary app-private filesystem; no adb or root permissions. This gate
@@ -31,9 +32,16 @@ public final class NativeQualification extends Instrumentation {
    Project project=store.open(projectID);pass("app-private journal init");
    for(String name:new String[]{"silent.mp4","tone.mp4"}){
      File selected=stage(store,name);
-     JSONObject metadata=NativeMedia.probe(selected,"",null,stop);
+     File sourcePcm=name.equals("tone.mp4")?new File(root,"tone-source.pcm"):null;
+     JSONObject metadata=NativeMedia.probe(selected,"",sourcePcm,stop,evidence);
      need(metadata.getLong("frames")==96,"source decoder frame count");
-     if(name.equals("tone.mp4"))need(metadata.getInt("audioChannels")==2&&metadata.getLong("audioSamples")==153600,"source AAC exact samples");
+     if(name.equals("tone.mp4")){
+       need(metadata.getInt("audioChannels")==2&&metadata.getLong("audioSamples")==153600&&metadata.getLong("audioOffsetSamples")==0,"source AAC exact samples");
+       File reference=new File(root,"tone-reference.pcm");
+       try(InputStream in=getContext().getAssets().open("tone-reference.pcm");FileOutputStream out=new FileOutputStream(reference)){byte[] b=new byte[65536];for(int n;(n=in.read(b))!=-1;)if(n>0)out.write(b,0,n);out.getFD().sync();}
+       need(reference.length()==614400&&sourcePcm.length()==614400,"source AAC exact reference byte count");
+       NativeMedia.sameAudio(reference,sourcePcm,stop);
+     }
      project.addVideo(selected.getAbsolutePath(),name,metadata.toString());
      store.removeStage(selected.getAbsolutePath());pass("fully decoded "+name+" and autosaved original");
    }
@@ -47,7 +55,7 @@ public final class NativeQualification extends Instrumentation {
    for(int i=0;i<segments.length();i++){
     String id=segments.getJSONObject(i).getString("assetId");if(originals.containsKey(id))continue;
     File original=new File(project.original(id)),pcm=new File(work,id+".pcm");
-    JSONObject p=NativeMedia.probe(original,id,pcm,stop);proof.put(p);originals.put(id,new NativeMedia.Original(original,pcm,p));
+    JSONObject p=NativeMedia.probe(original,id,pcm,stop,evidence);proof.put(p);originals.put(id,new NativeMedia.Original(original,pcm,p));
    }
    JSONObject admitted=new JSONObject(project.admit(proof.toString()));
    File output=new File(store.makeStage(true));NativeMedia.Counts counts=NativeMedia.export(admitted.getJSONObject("plan"),originals,work,output,stop,this::pass);
@@ -60,6 +68,6 @@ public final class NativeQualification extends Instrumentation {
    pass("MainActivity launch");
    runOnMainSync(activity::finish);
    report.putString("stream","\nPASS native qualification. Manual SAF, accessibility and real device hardware matrix remain required.\n");finish(Activity.RESULT_OK,report);
-  }catch(Throwable failure){report.putString("stream","\nFAIL native qualification: "+failure+"\n");finish(Activity.RESULT_CANCELED,report);}
+  }catch(Throwable failure){report.putString("stream","\nFAIL native qualification: "+failure+"\n"+(evidence.failedLine==null?"":evidence.failedLine+"\n"));finish(Activity.RESULT_CANCELED,report);}
  }
 }

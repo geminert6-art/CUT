@@ -41,6 +41,15 @@ class SummaryTest(unittest.TestCase):
   r=summarize("FAIL native qualification: java.io.IOException: Audio start not sample-aligned.\nFAIL native qualification: java.io.IOException: /PRIVATE_SYNTHETIC_DETAIL",0)
   self.assertEqual(r["failureCategory"],"runtime-io")
 
+ def test_numeric_aac_diagnostic_uses_fixed_fields_only(self):
+  prefix="FAIL native qualification: java.io.IOException: Native decoded audio duration differs from the declared presentation; a codec/priming-qualified conversion is required.\n"
+  row="CUT_AAC_CLOCK_V1 declaredUs=3221333 decodedSamples=153600 firstOffset=0 delayPresent=1 delay=1024 paddingPresent=1 padding=0 codedSamples=154624 presentationSamples=153600 editStart=1024"
+  r=summarize(prefix+row,0)
+  self.assertEqual(r["failureContext"]["aacClock"]["decodedSamples"],153600)
+  self.assertFalse(r["passed"])
+  for altered in (row+" private=SECRET",row+"\n"+row,row.replace("decodedSamples=153600","decodedSamples=99999999")):
+   r=summarize(prefix+altered,0);self.assertIsNone(r["failureContext"]["aacClock"]);self.assertNotIn("SECRET",json.dumps(r))
+
  def test_emulator_wrapper_fake_adb_classification_and_trace(self):
   # This is a local harness regression test using only an explicitly synthetic
   # executable. It is NOT Android installation or instrumentation evidence.
