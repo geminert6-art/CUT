@@ -72,6 +72,13 @@ class SummaryTest(unittest.TestCase):
   for altered in (row+" path=SECRET",row+"\n"+row,row.replace("codecClass=1","codecClass=3")):
    r=summarize(prefix+altered,0);self.assertIsNone(r["failureContext"]["exportFormat"]);self.assertNotIn("SECRET",json.dumps(r))
 
+ def test_output_clock_proof_diagnostics_only(self):
+  prefix="FAIL native qualification: java.io.IOException: Decoded audio timestamps discontinuous.\n"
+  row="CUT_OUTPUT_AAC_CLOCK_V1 reason=2 coded=191488 present=188800 delay=2048 padding=640 packets=187 inputOrigin=0 ptsUs=64000 emitted=384 bufferSamples=1024 normal=0 rawEnd=-2 shiftedEnd=-2"
+  r=summarize(prefix+row,0);self.assertEqual(r["failureContext"]["outputClock"]["emitted"],384);self.assertFalse(r["passed"])
+  for altered in (row+" path=SECRET",row+"\n"+row,row.replace("padding=640","padding=641"),row.replace("packets=187","packets=188")):
+   r=summarize(prefix+altered,0);self.assertIsNone(r["failureContext"]["outputClock"]);self.assertNotIn("SECRET",json.dumps(r))
+
  def test_emulator_wrapper_fake_adb_classification_and_trace(self):
   # This is a local harness regression test using only an explicitly synthetic
   # executable. It is NOT Android installation or instrumentation evidence.

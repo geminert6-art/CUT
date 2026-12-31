@@ -83,9 +83,9 @@ final class AacOutputEdit {
         need(si==count);return new Table(stbl.body,total,count,sc,ranges);
     }
     static final class Track {
-        final boolean video;final Table table;final List<Box> children;final Box oldEdit;
+        final boolean video;final Table table;final List<Box> children;final Box oldEdit,mdia;
         Track(Box t,long frames,long samples,long delay,Top mdat)throws IOException{
-            children=children(t.body);List<Box> md=children(unique(children,"mdia",true).body);int h=handler(unique(md,"hdlr",true));need(h==four("vide")||h==four("soun"));video=h==four("vide");
+            children=children(t.body);mdia=unique(children,"mdia",true);List<Box> md=children(mdia.body);int h=handler(unique(md,"hdlr",true));need(h==four("vide")||h==four("soun"));video=h==four("vide");
             unique(children,"tkhd",true);oldEdit=unique(children,"edts",false);table=table(md,video,frames,samples,delay,mdat);
         }
         Box rebuilt(long samples,long delay)throws IOException{
@@ -108,6 +108,9 @@ final class AacOutputEdit {
         }
         void verifyOriginal(long frames)throws IOException{
             long movieScale=scale(mvhd);need(movieScale>0&&movieScale<=1000000000);
+            long maxTk=0;
+            for(Track t:new Track[]{video,audio}){byte[] tk=unique(t.children,"tkhd",true).body;int version=buf(tk).getInt()>>>24;need(version==0||version==1);long d=version==0?get32(tk,20):get64(tk,28);need(d>0&&d<=130*movieScale&&t.table.ticks<=130*t.table.scale&&Math.abs(d*t.table.scale-t.table.ticks*movieScale)<=t.table.scale);maxTk=Math.max(maxTk,d);}
+            need(Math.abs(duration(mvhd)-maxTk)<=1);
             if(video.oldEdit!=null){long[] e=readEdit(video.oldEdit);need(e[1]==0&&e[0]<=Long.MAX_VALUE/FPS&&Math.abs(e[0]*FPS-frames*movieScale)<FPS);}
             if(audio.oldEdit!=null){long[] e=readEdit(audio.oldEdit);need(e[1]==0&&e[0]<=Long.MAX_VALUE/SR&&Math.abs(e[0]*SR-audio.table.ticks*movieScale)<SR);}
         }
@@ -123,7 +126,7 @@ final class AacOutputEdit {
             need(scale(mvhd)==SR&&duration(mvhd)==samples&&video.oldEdit==null&&audio.oldEdit!=null);
             long[] ed=readEdit(audio.oldEdit);need(ed[0]==samples&&ed[1]==delay);
             for(Track t:new Track[]{video,audio}){byte[] tk=unique(t.children,"tkhd",true).body;int v=buf(tk).getInt()>>>24;need(v==0||v==1);need((v==0?get32(tk,20):get64(tk,28))==samples);}
-            need(Arrays.equals(video.table.bytes,old.video.table.bytes)&&Arrays.equals(audio.table.bytes,old.audio.table.bytes)&&video.table.ticks==old.video.table.ticks&&audio.table.ticks==old.audio.table.ticks&&mdat.start==old.mdat.start&&mdat.data==old.mdat.data&&mdat.end==old.mdat.end);
+            need(Arrays.equals(video.mdia.body,old.video.mdia.body)&&Arrays.equals(audio.mdia.body,old.audio.mdia.body)&&Arrays.equals(video.table.bytes,old.video.table.bytes)&&Arrays.equals(audio.table.bytes,old.audio.table.bytes)&&video.table.ticks==old.video.table.ticks&&audio.table.ticks==old.audio.table.ticks&&mdat.start==old.mdat.start&&mdat.data==old.mdat.data&&mdat.end==old.mdat.end);
         }
     }
     static void transfer(RandomAccessFile in,OutputStream out,long start,long end)throws IOException{
@@ -134,10 +137,11 @@ final class AacOutputEdit {
         try{MessageDigest md=MessageDigest.getInstance("SHA-256");r.seek(start);byte[] b=new byte[65536];for(long n=end-start;n>0;){int k=(int)Math.min(b.length,n);r.readFully(b,0,k);md.update(b,0,k);n-=k;}return md.digest();}catch(java.security.NoSuchAlgorithmException e){throw new IOException("SHA-256 unavailable",e);}
     }
     /** Only use own app-private raw output & fresh edit candidate; never edit input. */
-    static void write(File raw,File candidate,long frames,long samples,long delay)throws IOException{
+    static void write(File raw,File candidate,long frames,long samples,long delay)throws IOException{write(raw,candidate,frames,samples,delay,-1);}
+    static void write(File raw,File candidate,long frames,long samples,long delay,long coded)throws IOException{
         need(Files.isRegularFile(raw.toPath(),LinkOption.NOFOLLOW_LINKS)&&frames>=1&&frames<=3600&&samples==frames*1600&&delay>=1&&delay<=8192&&!Files.exists(candidate.toPath(),LinkOption.NOFOLLOW_LINKS)&&!raw.getCanonicalFile().equals(candidate.getCanonicalFile()));
         boolean owned=false,ok=false;try(RandomAccessFile in=new RandomAccessFile(raw,"r")){
-            Movie old=new Movie(in,frames,samples,delay);old.verifyOriginal(frames);Box rebuilt=old.rebuild(samples,delay);byte[] replacement=rebuilt.bytes();need(in.length()+replacement.length<=LIMIT);
+            Movie old=new Movie(in,frames,samples,delay);old.verifyOriginal(frames);need(coded==-1||old.audio.table.ticks==coded);Box rebuilt=old.rebuild(samples,delay);byte[] replacement=rebuilt.bytes();need(in.length()+replacement.length<=LIMIT);
             byte[] before=digest(in,old.mdat.start,old.mdat.end);
             try(FileChannel channel=FileChannel.open(candidate.toPath(),EnumSet.of(StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE),PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")))){
                 owned=true;OutputStream out=Channels.newOutputStream(channel);transfer(in,out,0,old.moov.start);DataOutputStream d=new DataOutputStream(out);long size=old.moov.end-old.moov.start;

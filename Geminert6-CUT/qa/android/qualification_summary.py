@@ -128,6 +128,10 @@ NATIVE_IO_MESSAGES={
  'Audio plan length changed.':'media-export-audio-plan-length',
  'SHA-256 unavailable':'media-export-edit-hash',
 
+ 'AAC encoded packet count differs.':'media-export-packet-count',
+ 'Persisted AAC packet clock differs.':'media-aac-persisted-packet-clock',
+ 'Persisted AAC presentation clock differs.':'media-aac-persisted-presentation-clock',
+
 }
 def native_io_category(raw):
     matches=[]
@@ -224,6 +228,24 @@ def export_format(raw):
             m=re.fullmatch(pattern,line);rows.append(safe_export_format(dict(zip(EXPORT_FORMAT_BOUNDS,map(int,m.groups())))) if m else None)
     return rows[0] if len(rows)==1 and rows[0] is not None else None
 
+
+OUTPUT_CLOCK_BOUNDS={'reason':(1,3),'coded':(1,6000000),'present':(1,6000000),'delay':(0,8192),'padding':(0,8192),'packets':(0,6000),'inputOrigin':(-8193,8192),'ptsUs':(-2000001,125000000),'emitted':(0,6000000),'bufferSamples':(-1,6000000),'normal':(0,1),'rawEnd':(-2,6000000),'shiftedEnd':(-2,6000000)}
+def safe_output_clock(v):
+    if not isinstance(v,dict) or set(v)!=set(OUTPUT_CLOCK_BOUNDS):return None
+    if any(type(v[k]) is not int or not lo<=v[k]<=hi for k,(lo,hi) in OUTPUT_CLOCK_BOUNDS.items()):return None
+    if v['coded']!=v['present']+v['delay']+v['padding'] or v['coded']%1024 or v['delay']%1024 or v['delay']+v['padding']>8192 or v['emitted']>v['present'] or v['packets']>v['coded']//1024:return None
+    if any(v[k]>=0 and (v[k]%1024 or v[k]>v['coded']) for k in ('rawEnd','shiftedEnd')):return None
+    return {k:v[k] for k in OUTPUT_CLOCK_BOUNDS}
+def output_clock(raw):
+    if native_io_category(raw) not in ('media-aac-pts-gap','media-aac-persisted-packet-clock','media-aac-persisted-presentation-clock'):return None
+    rows=[]
+    pattern='CUT_OUTPUT_AAC_CLOCK_V1 '+' '.join(k+r'=(-?\d{1,9})' for k in OUTPUT_CLOCK_BOUNDS)
+    for line in raw.splitlines():
+        line=re.sub(r'^INSTRUMENTATION_(?:STATUS|RESULT): stream=\s*','',line.strip())
+        if line.startswith('CUT_OUTPUT_AAC_CLOCK_V1'):
+            m=re.fullmatch(pattern,line);rows.append(safe_output_clock(dict(zip(OUTPUT_CLOCK_BOUNDS,map(int,m.groups())))) if m else None)
+    return rows[0] if len(rows)==1 and rows[0] is not None else None
+
 def failure_context(raw):
     facts={k:bool(re.search(p,raw,re.I|re.M)) for k,p in CONTEXT_PATTERNS.items()}
     op='unknown'
@@ -233,13 +255,13 @@ def failure_context(raw):
         if not re.search(denied,line,re.I):continue
         m=re.search(r'\b('+'|'.join(PERMISSION_OPS)+r')(?:(?:\s+failed:)|(?:\s+[/\(])|(?:\s*:\s*)|(?:\()|(?:\s+\d+))',line,re.I)
         if m:op=m.group(1).lower();break
-    return {**facts,'permissionOperation':op,'resultCodeCount':min(16,len(re.findall(r'^INSTRUMENTATION_CODE:\s*-?\d+\s*$',raw,re.M))),'aacClock':aac_clock(raw),'exportStages':export_stage_context(raw),'exportPcm':export_pcm(raw),'exportFormat':export_format(raw)}
+    return {**facts,'permissionOperation':op,'resultCodeCount':min(16,len(re.findall(r'^INSTRUMENTATION_CODE:\s*-?\d+\s*$',raw,re.M))),'aacClock':aac_clock(raw),'exportStages':export_stage_context(raw),'exportPcm':export_pcm(raw),'exportFormat':export_format(raw),'outputClock':output_clock(raw)}
 def safe_failure_context(v):
     if not isinstance(v,dict) or any(type(v.get(k)) is not bool for k in CONTEXT_PATTERNS):return None
     if v.get('permissionOperation') not in ('unknown',*PERMISSION_OPS):return None
     count=v.get('resultCodeCount')
     if type(count) is not int or not 0<=count<=16:return None
-    return {**{k:v[k] for k in CONTEXT_PATTERNS},'permissionOperation':v['permissionOperation'],'resultCodeCount':count,'aacClock':safe_aac_clock(v.get('aacClock')) if v['nativeFailureMarker'] else None,'exportStages':safe_export_stages(v.get('exportStages')),'exportPcm':safe_export_pcm(v.get('exportPcm')) if v['nativeFailureMarker'] else None,'exportFormat':safe_export_format(v.get('exportFormat')) if v['nativeFailureMarker'] else None}
+    return {**{k:v[k] for k in CONTEXT_PATTERNS},'permissionOperation':v['permissionOperation'],'resultCodeCount':count,'aacClock':safe_aac_clock(v.get('aacClock')) if v['nativeFailureMarker'] else None,'exportStages':safe_export_stages(v.get('exportStages')),'exportPcm':safe_export_pcm(v.get('exportPcm')) if v['nativeFailureMarker'] else None,'exportFormat':safe_export_format(v.get('exportFormat')) if v['nativeFailureMarker'] else None,'outputClock':safe_output_clock(v.get('outputClock')) if v['nativeFailureMarker'] else None}
 
 def failure_category(raw,exit_code,passed=False):
     if passed:return "none"

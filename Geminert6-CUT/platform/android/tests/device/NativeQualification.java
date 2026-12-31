@@ -76,6 +76,6 @@ public final class NativeQualification extends Instrumentation {
    pass("MainActivity launch");
    runOnMainSync(activity::finish);
    report.putString("stream","\nPASS native qualification. Manual SAF, accessibility and real device hardware matrix remain required.\n");finish(Activity.RESULT_OK,report);
-  }catch(Throwable failure){report.putString("stream","\nFAIL native qualification: "+failure+"\n"+(evidence.failedLine==null?"":evidence.failedLine+"\n")+(pcmEvidence.failedLine==null?"":pcmEvidence.failedLine+"\n")+(pcmEvidence.formatLine==null?"":pcmEvidence.formatLine+"\n"));finish(Activity.RESULT_CANCELED,report);}
+  }catch(Throwable failure){report.putString("stream","\nFAIL native qualification: "+failure+"\n"+(evidence.failedLine==null?"":evidence.failedLine+"\n")+(pcmEvidence.failedLine==null?"":pcmEvidence.failedLine+"\n")+(pcmEvidence.formatLine==null?"":pcmEvidence.formatLine+"\n")+(pcmEvidence.clockLine==null?"":pcmEvidence.clockLine+"\n"));finish(Activity.RESULT_CANCELED,report);}
  }
 }
