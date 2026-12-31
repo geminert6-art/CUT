@@ -21,7 +21,7 @@ import (
 // storage. They do not expose a general filesystem mutation interface.
 func highChildLeaf(leaf string) bool {
 	switch leaf {
-	case "projects", "assets", "exports":
+	case "projects", "assets", "exports", "jobs":
 		return true
 	}
 	return uuid.MatchString(leaf)

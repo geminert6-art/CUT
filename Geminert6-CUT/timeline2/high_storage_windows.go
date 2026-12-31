@@ -132,7 +132,7 @@ func windowsHighMetadata(leaf string) bool {
 
 func windowsHighReadable(leaf string) bool {
 	switch leaf {
-	case "original.mp4", "normalized.wav", "proxy.mp4", "proxy.wav":
+	case "original.mp4", "normalized.wav", "normalized.mp4", "proxy.mp4", "proxy.wav", "output.mp4":
 		return true
 	}
 	return windowsHighMetadata(leaf)
