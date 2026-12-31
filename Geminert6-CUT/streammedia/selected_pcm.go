@@ -93,6 +93,9 @@ func SpoolSelectedPCM(ctx context.Context, t DirectTools, asset DirectAsset, a t
 		if e = probeSelectedPCM(ctx, t, asset.Path, a, raw); e != nil {
 			return z, e
 		}
+		if e = verifyPCMFrames(ctx, t, asset.Path, a.DurationSamples, raw); e != nil {
+			return z, e
+		}
 	}
 	f, e := os.OpenFile(privateStage, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if e != nil {
