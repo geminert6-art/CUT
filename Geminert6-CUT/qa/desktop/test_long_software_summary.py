@@ -1,5 +1,5 @@
 """Synthetic parser contract fixtures, not actual media qualification."""
-import importlib.util, pathlib, tempfile, unittest
+import importlib.util, os, pathlib, tempfile, unittest
 p=pathlib.Path(__file__).with_name("long_software_summary.py")
 sp=importlib.util.spec_from_file_location("qual",p);q=importlib.util.module_from_spec(sp);sp.loader.exec_module(q)
 class Proof(unittest.TestCase):
@@ -56,6 +56,11 @@ class Proof(unittest.TestCase):
         e=[{"Action":"start","Package":q.PACKAGE}]+[{"Action":a,"Test":n,"Package":q.PACKAGE} for n in q.PRE for a in ("run","pass")]+[{"Action":"pass","Package":q.PACKAGE}]
         q.passed(e,q.PRE)
         with self.assertRaises(ValueError):q.passed(e[1:],q.PRE)
+    def test_bounded_refuses_fifo(self):
+        with tempfile.TemporaryDirectory() as d:
+            fifo=pathlib.Path(d)/"nonregular"
+            os.mkfifo(fifo)
+            with self.assertRaises(ValueError):q.bounded(fifo)
     def test_bounded_refuses_symlink(self):
         with tempfile.TemporaryDirectory() as d:
             a=pathlib.Path(d)/"log";a.write_text("safe")
