@@ -281,5 +281,9 @@ jobs:
           result="$RUNNER_TEMP/cut-long-result.jsonl"
           rc=0
           go test -json -count=1 -timeout 45m ./streammedia -run '^TestOneHourStreamedAVSparseQualification$' > "$result" 2> "$result.stderr" || rc=$?
-          test -z "$(find "$root" -mindepth 1 -maxdepth 1 -print -quit)"
+          test -d "$root" && test ! -L "$root"
+          remaining="$(find "$root" -mindepth 1 -maxdepth 1 -print -quit)"
+          test -z "$remaining"
+          rmdir -- "$root"
+          test ! -e "$root" && test ! -L "$root"
           python3 qa/desktop/long_software_summary.py long "$result" "$result.stderr" "$rc"
