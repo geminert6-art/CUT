@@ -21,11 +21,18 @@ import (
 func windowsHighFixture(t *testing.T, tools mediaTools) (*running, string) {
 	t.Helper()
 	r := launch(t, tools)
-	private := filepath.Join(t.TempDir(), "private")
-	must(t, timeline2.CreatePrivateJournalParent(private))
+	// A native Windows test runner may assign Administrators as the owner
+	// of an ordinary Go TempDir. Never reinterpret that harness directory
+	// as private application state or try to rewrite its ACL.
+	private, e := timeline2.MakeWindowsHighQualificationParent(t.TempDir())
+	if e != nil {
+		t.Fatalf("native qualification fixture private-root bootstrap: %v", e)
+	}
 	path := filepath.Join(private, "high-profile")
 	h, e := newWindowsHighWorkspaceForTests(path, tools)
-	must(t, e)
+	if e != nil {
+		t.Fatalf("native qualification protected collection initialize: %v", e)
+	}
 	r.h.High = h
 	return r, path
 }
