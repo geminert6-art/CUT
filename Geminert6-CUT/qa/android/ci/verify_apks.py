@@ -98,7 +98,7 @@ def actual(bt,app,test):
                     require(1<=z.getinfo(n).file_size<=64<<20,"native library budget exceeded")
                     validate_elf(z.read(n),m)
             else:
-                require("assets/silent.mp4" in names and "assets/tone.mp4" in names,"synthetic qualification media missing")
+                require("assets/silent.mp4" in names and "assets/tone.mp4" in names and "assets/tone-reference.pcm" in names,"synthetic qualification media missing")
                 xml=checked([bt/"aapt2","dump","xmltree",p,"--file","AndroidManifest.xml"])
                 require(len(re.findall(r"^\s*E: instrumentation\b",xml,re.M))==1 and
                         re.search(r'android:name\([^)]*\)="org\.geminert6\.cut\.NativeQualification"',xml) is not None and

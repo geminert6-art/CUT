@@ -42,7 +42,7 @@ type entry struct {
 }
 
 // Journal uses no mutable HEAD file. A publication is one immutable generation
-// written and flushed privately, then hard-linked under a new numbered name
+// written and flushed privately, then atomically published under a new numbered name
 // without replacement. A crash leaves the old prefix or the new complete file.
 // No asset bytes are written by this journal. Use an app-owned local directory;
 // filesystem/provider atomicity and OS-native access gates must be qualified by
@@ -56,6 +56,8 @@ type Journal struct {
 	bytes      int64
 	undo, redo []int
 }
+
+var ErrPublicationUnconfirmed = errors.New("new generation publication identity or bytes are unconfirmed; reopen journal")
 
 var ErrDurabilityUnconfirmed = errors.New("commit is published but directory durability is unconfirmed; reopen journal")
 
@@ -329,8 +331,13 @@ func (j *Journal) publish(s Snapshot) error {
 		return e
 	}
 	temp := f.Name()
-	defer os.Remove(temp)
+	var stageID os.FileInfo
+	defer func() { cleanupGeneration(j, temp, stageID) }()
 	defer f.Close()
+	stageID, e = f.Stat()
+	if e != nil {
+		return e
+	}
 	if _, e = f.Write(b); e != nil {
 		return e
 	}
@@ -344,14 +351,18 @@ func (j *Journal) publish(s Snapshot) error {
 		return e
 	}
 	dest := filepath.Join(j.dir, name(s.Sequence))
-	if e = os.Link(temp, dest); e != nil {
-		return fmt.Errorf("new generation was not published (no existing file replaced): %w", e)
+	published, e := publishGeneration(j, temp, dest, stageID, b)
+	if !published {
+		return e
 	}
 	j.accept(s, b, u, r)
+	if e != nil {
+		return e
+	}
 	// File content was already synced. Commit directory metadata where the
 	// actual local filesystem exposes that capability. Nonqualified platforms
 	// must not claim this proves power-loss durability.
-	if runtime.GOOS != "windows" {
+	if runtime.GOOS != "windows" && runtime.GOOS != "android" {
 		dir, e := os.Open(j.dir)
 		if e != nil {
 			return ErrDurabilityUnconfirmed

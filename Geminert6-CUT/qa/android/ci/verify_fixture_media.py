@@ -56,7 +56,7 @@ def verify_audio(a):
             "fixture audio does not meet exact zero-origin 48kHz stereo AAC presentation count")
 
 
-def verify(path, tone):
+def verify(path, tone, reference=None):
     require(path.is_file() and not path.is_symlink() and 0<path.stat().st_size<=MAX_FIXTURE,"bounded synthetic fixture required")
     probe=local_json(["ffprobe","-v","error","-show_streams","-of","json",*MOV,"-i",str(path)])
     streams=probe.get("streams",[])
@@ -72,6 +72,8 @@ def verify(path, tone):
         require(p.returncode==0 and len(p.stdout)==SAMPLES*4,"actual decoded stereo PCM sample count mismatch")
         peak=max(abs(v[0]) for v in struct.iter_unpack("<h",p.stdout))
         require(peak>=1000,"synthetic tone unexpectedly silent")
+        if reference is not None:
+            require(reference.is_file() and not reference.is_symlink() and reference.stat().st_size==SAMPLES*4 and reference.read_bytes()==p.stdout,"independent embedded source PCM reference mismatch")
     return {"sha256":hashlib.sha256(path.read_bytes()).hexdigest(),"videoFrames":FRAMES,"fps":30,
         "width":1280,"height":720,"progressive":True,"color":"bt709-limited-8bit",
         "audioSamples":SAMPLES if tone else 0,"audioChannels":2 if tone else 0,
@@ -87,14 +89,16 @@ def check_apk(apk):
             info=z.getinfo(key);require(0<info.file_size<=MAX_FIXTURE,"synthetic compressed fixture exceeds budget")
             # No extraction paths from the APK are trusted; fixed output names.
             (root/name).write_bytes(z.read(info))
-        return {"fixtures":{n:verify(root/n,n=="tone.mp4") for n in NAMES},"passed":True}
+        key="assets/tone-reference.pcm";require(z.namelist().count(key)==1 and z.getinfo(key).file_size==SAMPLES*4,"missing or invalid PCM qualification reference")
+        reference=root/"tone-reference.pcm";reference.write_bytes(z.read(key))
+        return {"fixtures":{n:verify(root/n,n=="tone.mp4",reference if n=="tone.mp4" else None) for n in NAMES},"passed":True}
 
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);group=p.add_mutually_exclusive_group(required=True)
     group.add_argument("--qualification-apk",type=pathlib.Path);group.add_argument("--directory",type=pathlib.Path,help="explicit directory containing freshly generated synthetic fixtures for local parser verification")
     p.add_argument("--out",type=pathlib.Path,required=True);a=p.parse_args()
-    data=check_apk(a.qualification_apk.absolute()) if a.qualification_apk else {"fixtures":{n:verify(a.directory/n,n=="tone.mp4") for n in NAMES},"passed":True}
+    data=check_apk(a.qualification_apk.absolute()) if a.qualification_apk else {"fixtures":{n:verify(a.directory/n,n=="tone.mp4",a.directory/"tone-reference.pcm" if n=="tone.mp4" else None) for n in NAMES},"passed":True}
     with a.out.open("x") as f:json.dump(data,f,sort_keys=True,indent=2);f.write("\n")
     print("Actual generated fixture metadata + every decoded video frame + tone sample count verified.")
 

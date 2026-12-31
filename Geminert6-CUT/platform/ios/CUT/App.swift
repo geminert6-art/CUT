@@ -218,9 +218,17 @@ struct DeskView:View{
     @ObservedObject var model:DeskModel
     @Environment(\.scenePhase) private var scene
     @Environment(\.horizontalSizeClass) private var sizeClass
-    @State private var showProjects=false,showCreate=false,projectTitle="Untitled cut"
-    @State private var importing=false,importVideo=true,confirmRender=false,confirmDiscard=false,confirmRemove=false
-    @State private var showFrame=false,splitFrame=false,showGain=false
+    @State private var showProjects=false
+    @State private var showCreate=false
+    @State private var projectTitle="Untitled cut"
+    @State private var importing=false
+    @State private var importVideo=true
+    @State private var confirmRender=false
+    @State private var confirmDiscard=false
+    @State private var confirmRemove=false
+    @State private var showFrame=false
+    @State private var splitFrame=false
+    @State private var showGain=false
     private var disabled:Bool{!model.ready || model.busy}
     private var portableType:UTType{UTType(filenameExtension:"g6project") ?? .data}
     var body:some View{

@@ -9,7 +9,7 @@ import re
 import sys
 
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parent.parent))
-from qualification_summary import REQUIRED
+from qualification_summary import REQUIRED,FAILURE_CATEGORIES,GATE_STEPS,safe_failure_context
 
 PHASES=("source","kvm","tools","build","sign","fixture-media","boot","instrumentation","source-after")
 CHECKS=tuple(REQUIRED)
@@ -27,6 +27,34 @@ def safe_json(path):
     except (OSError,ValueError):pass
     return {}
 
+
+
+def gate_diagnostics(work):
+    # Read only controlled filenames, phase names, statuses and category enums.
+    # A missing/malformed trace is diagnostic-unavailable, not passing evidence.
+    phases={p:"not-observed" for p in GATE_STEPS}
+    trace=work/"qualification/steps.tsv";valid=False
+    try:
+        if trace.is_file() and not trace.is_symlink() and trace.stat().st_size<=4096:
+            rows=trace.read_text(encoding="ascii").splitlines()
+            expected_index=0;pending=None;failed=False
+            valid=bool(rows)
+            for row in rows:
+                fields=row.split("\t")
+                if len(fields)!=2 or failed:valid=False;break
+                step,state=fields
+                if state=="started" and pending is None and expected_index<len(GATE_STEPS) and step==GATE_STEPS[expected_index]:
+                    phases[step]="started";pending=step
+                elif pending==step and state in ("passed","failed"):
+                    phases[step]=state;pending=None;expected_index+=1;failed=state=="failed"
+                else:valid=False;break
+    except (OSError,UnicodeError):valid=False
+    if not valid:phases={p:"not-observed" for p in GATE_STEPS}
+    raw=safe_json(work/"qualification/qualification.json")
+    if raw.get("failureCategory") is None:raw=safe_json(work/"qualification/failure-category.json")
+    value=raw.get("failureCategory")
+    category=value if isinstance(value,str) and value in FAILURE_CATEGORIES else "unavailable"
+    return {"traceValid":valid,"steps":phases,"failureCategory":category,"failureContext":safe_failure_context(raw.get("failureContext"))}
 
 def observed_gate(qualification,identity,signed):
     checks=qualification.get("checks")
@@ -140,6 +168,7 @@ def aggregate(work,exit_code,lock):
     gate=observed_gate(safe_json(work/"qualification/qualification.json"),safe_json(work/"qualification/identity.json"),sign)
     source=source_evidence(work);tools=tool_evidence(work,lock);boot=boot_evidence(work,lock);fixture=fixture_evidence(work)
     signature=approved_signing(sign)
+    diagnostics=gate_diagnostics(work)
     passed=(exit_code==0 and all(v=="passed" for v in phases.values()) and gate["passed"] and signature and
             source["sourceBytesAndModesUnchanged"] and tools["actualPinsVerified"] and boot["passed"] and fixture["passed"])
     # The only retained public file has controlled keys/values. Never attach
@@ -149,7 +178,7 @@ def aggregate(work,exit_code,lock):
         "source":source,"tools":tools,"guest":boot,"fixtureMedia":fixture,"signatureVerified":signature,
         "appSha256":sign.get("appSha256") if is_sha(sign.get("appSha256")) else None,
         "testSha256":sign.get("testSha256") if is_sha(sign.get("testSha256")) else None,
-        "qualification":gate,"passed":passed}
+        "qualification":gate,"qualificationDiagnostics":diagnostics,"passed":passed}
 
 
 def main():
@@ -157,6 +186,11 @@ def main():
     data=aggregate(a.work,a.exit_code,a.lock)
     with a.out.open("x") as f:json.dump(data,f,sort_keys=True,indent=2);f.write("\n")
     print("Actual native Android qualification aggregate:", "PASS" if data["passed"] else "FAIL", "; observed markers:",data["qualification"]["observedCount"])
+    d=data["qualificationDiagnostics"]
+    for phase in GATE_STEPS:
+        print("Android qualification step:",phase,d["steps"][phase])
+    print("Android qualification failure category:",d["failureCategory"])
+    if d["failureContext"] is not None: print("Android qualification bounded failure context:",json.dumps(d["failureContext"],sort_keys=True))
     return 0 if data["passed"] else 1
 
 if __name__=="__main__":sys.exit(main())
