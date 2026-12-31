@@ -29,9 +29,11 @@ The workflow is **owner-only manual dispatch** against the exact checked-out pub
 | Android platform-tools | 37.0.4 |
 | Android NDK r28c | 28.2.13676358 |
 | Android emulator | 37.4.5.0 build 17302827 |
-| AOSP guest | API 34 default x86_64 revision 4 |
+| AOSP guest | API 34 default x86_64, pinned archive `x86_64-34_r04.zip`; embedded package revision 2 |
 | GitHub checkout | actions/checkout @ 3d3c42e5aac5ba805825da76410c181273ba90b1 |
 | GitHub upload artifact | actions/upload-artifact @ cf430e030ddbb5b0abf93d22962f4752f3646cd9 |
+
+The exact pinned Google AOSP image archive was re-downloaded and verified as 720,747,116 bytes with the unchanged SHA-256 and Google SHA-1 in the lock. Its 319-byte `x86_64/source.properties` has SHA-256 `6190262d3fc559151f9bb28977c4e69166e60ad6f10935b03d7296fc36af5d65` and reports package revision 2, API 34, extension 7, base SDK, x86_64 ABI and default tag. Provisioning requires this exact embedded metadata and identity; the archive name is not used to invent a metadata revision. Actual guest boot/KVM/API/ABI and all instrumentation requirements remain unchanged.
 
 Go dependencies use the public HTTPS module proxy and checksum database with reviewed module sums, no toolchain upgrade, private module or direct insecure fallback. Verify actual installed tool versions and x/mobile binary module metadata. Download/verify/extract/remove each compressed archive sequentially in a fresh private runner directory; require sufficient disk space and do not remove runner-installed tools.
 

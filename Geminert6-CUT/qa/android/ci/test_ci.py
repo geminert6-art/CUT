@@ -22,6 +22,27 @@ from loader_packages import packages
 
 
 class ToolProvisionTest(unittest.TestCase):
+    def test_exact_verified_api34_system_image_metadata(self):
+        properties=b'Pkg.Desc=Android SDK System Image\nPkg.UserSrc=false\nPkg.Revision=2\nPkg.Dependencies=emulator#29.1.11\nAndroidVersion.ApiLevel=34\nAndroidVersion.ExtensionLevel=7\nAndroidVersion.IsBaseSdk=true\nSystemImage.Abi=x86_64\nSystemImage.GpuSupport=true\nSystemImage.TagId=default\nSystemImage.TagDisplay=Default Android System Image\n'
+        self.assertEqual(hashlib.sha256(properties).hexdigest(),provision.API34_IMAGE_PROPERTIES_SHA256)
+        with tempfile.TemporaryDirectory() as t:
+            p=pathlib.Path(t)/"source.properties"
+            p.write_bytes(properties)
+            provision.verify_api34_image_properties(p)
+            # The original filename-inferred revision check was incorrect.
+            # Refuse hypothetical metadata revisions and different guest
+            # API/ABI/tag, even same-length altered bytes.
+            for changed in (properties.replace(b"Pkg.Revision=2",b"Pkg.Revision=4"),
+                            properties.replace(b"ApiLevel=34",b"ApiLevel=35"),
+                            properties.replace(b"Abi=x86_64",b"Abi=arm64 "),
+                            properties.replace(b"TagId=default",b"TagId=google "),
+                            properties+b"\n"):
+                p.write_bytes(changed)
+                with self.assertRaises(RuntimeError):provision.verify_api34_image_properties(p)
+            p.write_bytes(properties)
+            link=pathlib.Path(t)/"other.properties";link.symlink_to(p)
+            with self.assertRaises(RuntimeError):provision.verify_api34_image_properties(link)
+
     def test_public_tool_trace_never_copies_arbitrary_failure_text(self):
         with tempfile.TemporaryDirectory() as t:
             p=pathlib.Path(t)/"trace";p.touch();trace=provision.Trace(p)

@@ -126,6 +126,30 @@ def digest(path, alg):
     return h.hexdigest()
 
 
+
+# The exact Google x86_64-34_r04.zip archive pin was independently downloaded
+# and checked against all three existing size/SHA256/SHA1 constraints. Its
+# embedded x86_64/source.properties reports Pkg.Revision=2 (not 4). Require
+# those exact metadata bytes plus the actual target identity. Do not infer a
+# source.properties revision from the archive filename.
+API34_IMAGE_PROPERTIES_SHA256 = "6190262d3fc559151f9bb28977c4e69166e60ad6f10935b03d7296fc36af5d65"
+
+
+def verify_api34_image_properties(path):
+    require(path.is_file() and not path.is_symlink() and path.stat().st_size==319,
+            "unexpected verified API34 system image metadata layout")
+    raw=path.read_bytes()
+    require(hashlib.sha256(raw).hexdigest()==API34_IMAGE_PROPERTIES_SHA256,
+            "verified API34 system image metadata SHA256 mismatch")
+    props={}
+    for line in raw.decode("ascii").splitlines():
+        key,sep,value=line.partition("=")
+        require(sep=="=" and key and key not in props,"malformed API34 system image metadata")
+        props[key]=value
+    expected={"Pkg.Revision":"2","AndroidVersion.ApiLevel":"34","AndroidVersion.ExtensionLevel":"7",
+              "AndroidVersion.IsBaseSdk":"true","SystemImage.Abi":"x86_64","SystemImage.TagId":"default"}
+    require(all(props.get(k)==v for k,v in expected.items()),"actual API34 system image identity mismatch")
+
 def command(args, *, env=None, cwd=None, timeout=900, capture=False):
     result=subprocess.run(args,stdout=subprocess.PIPE if capture else subprocess.DEVNULL,stderr=subprocess.PIPE if capture else subprocess.DEVNULL,env=env,cwd=cwd,timeout=timeout,check=False,text=True)
     require(result.returncode==0,"pinned tool operation failed: "+pathlib.Path(args[0]).name)
@@ -269,10 +293,11 @@ def main():
         ("android-build-tools","build-tools/36.0.0/source.properties",r"^Pkg.Revision\s*=\s*36\.0\.0\s*$"),
         ("android-platform-tools","platform-tools/source.properties",r"^Pkg.Revision\s*=\s*37\.0\.4\s*$"),
         ("android-ndk","ndk/28.2.13676358/source.properties",r"^Pkg.Revision\s*=\s*28\.2\.13676358\s*$"),
-        ("android-api34-image","system-images/android-34/default/x86_64/source.properties",r"^Pkg.Revision\s*=\s*4(?:\.0)?\s*$"),
     ]:
         with trace.step(name+"-properties"):
             require(re.search(prop,(sdk/rel).read_text(),re.M) is not None,"actual Android tool property mismatch")
+    with trace.step("android-api34-image-properties"):
+        verify_api34_image_properties(sdk/"system-images/android-34/default/x86_64/source.properties")
     with trace.step("emulator-layout"):
         require((sdk/"emulator/emulator").is_file() and (sdk/"system-images/android-34/default/x86_64/system.img").stat().st_size>0,"official emulator/system image missing")
     env={**os.environ,"GOTOOLCHAIN":"local","GOWORK":"off","GOENV":"off",
