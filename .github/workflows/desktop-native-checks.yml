@@ -8,16 +8,17 @@ on:
         options:
           - windows
           - all
+          - linux-long-software
         default: windows
         required: true
 permissions:
   contents: read
 concurrency:
-  group: cut-desktop-host-qualification
+  group: ${{ inputs.targets == 'linux-long-software' && 'cut-linux-long-software-qualification' || 'cut-desktop-host-qualification' }}
   cancel-in-progress: true
 jobs:
   host:
-    if: github.repository == 'geminert6-art/CUT' && github.event.repository.private == false && github.actor == github.repository_owner
+    if: github.repository == 'geminert6-art/CUT' && github.event.repository.private == false && github.actor == github.repository_owner && inputs.targets != 'linux-long-software'
     strategy:
       fail-fast: false
       matrix:
@@ -218,3 +219,67 @@ jobs:
           set -euo pipefail
           GOWORK=off go test -count=1 -race ./...
           GOWORK=off go vet ./...
+
+
+  long_software:
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'geminert6-art/CUT' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.targets == 'linux-long-software'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      GOTOOLCHAIN: local
+      GOPROXY: 'off'
+      GOSUMDB: 'off'
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Reviewed Ubuntu media tools and exact commit
+        shell: bash
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(go env GOVERSION)" = go1.27.5
+          if ! sudo apt-get update -qq >/dev/null 2>&1 ||
+             ! sudo apt-get install -y --no-install-recommends ffmpeg >/dev/null 2>&1; then
+            echo "::error::CUT Ubuntu media package provisioning failed."
+            exit 1
+          fi
+          version="$(dpkg-query -W -f='${Version}' ffmpeg)"
+          case "$version" in 7:6.1.1-*) ;; *) exit 1 ;; esac
+          ffv="$(/usr/bin/ffmpeg -version)"; fpv="$(/usr/bin/ffprobe -version)"
+          [[ "$ffv" == 'ffmpeg version 6.1.1'* && "$fpv" == 'ffprobe version 6.1.1'* ]]
+          printf '%s\n%s\n' "${ffv%%$'\n'*}" "${fpv%%$'\n'*}"
+      - name: Short actual streamed A/V and guard gate before long job
+        shell: bash
+        working-directory: Geminert6-CUT
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          export GOWORK="$PWD/go.work" CUT_TEST_FFMPEG=/usr/bin/ffmpeg CUT_TEST_FFPROBE=/usr/bin/ffprobe
+          pre="$RUNNER_TEMP/cut-long-preflight.jsonl"
+          rc=0
+          go test -json -count=1 -race -timeout 8m ./streammedia -run '^(TestFourHourDirectAVArithmeticAdmission|TestLongSyntheticCheckpointGuards|TestStreamedAVPCMActualSpatialLegacyEquivalence)$' > "$pre" 2> "$pre.stderr" || rc=$?
+          python3 qa/desktop/long_software_summary.py preflight "$pre" "$pre.stderr" "$rc"
+      - name: Actual two-hour synthetic 720p30 streamed software export
+        shell: bash
+        working-directory: Geminert6-CUT
+        timeout-minutes: 50
+        run: |
+          set -euo pipefail
+          export GOWORK="$PWD/go.work" CUT_TEST_FFMPEG=/usr/bin/ffmpeg CUT_TEST_FFPROBE=/usr/bin/ffprobe
+          root="$(mktemp -d "$RUNNER_TEMP/cut-long-synthetic.XXXXXXXX")"
+          trap 'rm -rf -- "$root"' EXIT
+          unset CUT_TEST_HOUR_SAVE_SOURCE CUT_TEST_HOUR_RESUME_DIR CUT_TEST_HOUR_RESUME_SHA256
+          export CUT_TEST_HOUR=1 CUT_TEST_HOUR_SECONDS=7200 CUT_TEST_HOUR_ROOT="$root"
+          result="$RUNNER_TEMP/cut-long-result.jsonl"
+          rc=0
+          go test -json -count=1 -timeout 45m ./streammedia -run '^TestOneHourStreamedAVSparseQualification$' > "$result" 2> "$result.stderr" || rc=$?
+          test -z "$(find "$root" -mindepth 1 -maxdepth 1 -print -quit)"
+          python3 qa/desktop/long_software_summary.py long "$result" "$result.stderr" "$rc"
