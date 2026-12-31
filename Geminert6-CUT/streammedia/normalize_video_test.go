@@ -323,3 +323,43 @@ func TestActualVideoNormalizeExplicitFullRange(t *testing.T) {
 		t.Fatal("explicit source range receipt differs", r.OriginalRange, r.UntaggedSDR709Confirmed)
 	}
 }
+
+// Observe the exclusive candidate's actual creation, then cancel the ongoing
+// media work. This exercises cleanup of an owned candidate, not just a
+// pre-cancelled function call or a mocked process.
+func TestActualVideoNormalizeCancelOwnedCandidate(t *testing.T) {
+	tools := normVideoTools(t)
+	asset, dest := normVideoFixture(t, tools, "mp4", 320, 180, 30, 24, "-c:v", "libx264", "-threads", "2", "-bf", "0", "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv")
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	observed := make(chan bool, 1)
+	go func() {
+		tick := time.NewTicker(time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				observed <- false
+				return
+			case <-tick.C:
+				if info, e := os.Lstat(dest); e == nil && info.Mode().IsRegular() {
+					observed <- true
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	r, e := NormalizeSelectedVideo(ctx, tools, asset, dest, normVideoOptions())
+	cancel()
+	if !<-observed || e == nil || r.Bytes != 0 {
+		t.Fatal("in-flight cancellation after owned candidate creation not established", e, r.Bytes)
+	}
+	if _, e = os.Lstat(dest); !os.IsNotExist(e) {
+		t.Fatal("cancelled candidate not cleaned", e)
+	}
+	h, info, e := digestOrdinary(context.Background(), asset.Path, normVideoOptions().MaxOriginalBytes)
+	if e != nil || h != asset.SHA256 || info.Size() != asset.Bytes {
+		t.Fatal("cancelled normalization changed original", e)
+	}
+}
