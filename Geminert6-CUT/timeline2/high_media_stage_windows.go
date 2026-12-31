@@ -29,7 +29,7 @@ type WindowsMediaEvidence struct {
 
 func qualifyMediaLeaf(name string) bool {
 	switch name {
-	case "normalized.wav", "normalized.mp4", "proxy.mp4", "proxy.wav", "output.mp4":
+	case "normalized.wav", "normalized.mp4", "proxy.mp4", "proxy.wav", "output.mp4", "segments.h264":
 		return true
 	}
 	return false
@@ -122,7 +122,17 @@ func (d *WindowsHighStorage) newMediaStage(name, outputID string, max int64) (*W
 // BeginDerivativeStage accepts only the fixed derivative names in a
 // protected jobs collection. A separately qualified original is untouched.
 func (d *WindowsHighStorage) BeginDerivativeStage(name string, max int64) (*WindowsMediaStage, error) {
+	if name == "segments.h264" {
+		return nil, bad("use the dedicated protected Annex B spool")
+	}
 	return d.newMediaStage(name, "", max)
+}
+
+// BeginAnnexSpool allows a fixed internal video-only Annex B spool in the
+// protected native jobs collection, not an externally writable path or a
+// user-visible export/derivative.
+func (d *WindowsHighStorage) BeginAnnexSpool(max int64) (*WindowsMediaStage, error) {
+	return d.newMediaStage("segments.h264", "", max)
 }
 
 // BeginExportStage accepts only a fresh output UUID in protected exports.
