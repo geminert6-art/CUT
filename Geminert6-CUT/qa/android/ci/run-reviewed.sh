@@ -26,7 +26,7 @@ PHASE=source;ADB=;ADB_OWNED=false;EMUPID=;SERIAL=emulator-5584
 record(){ printf '%s\t%s\n' "$1" "$2" >> "$ROWS"; printf '%s: %s\n' "$1" "$2"; }
 private_step(){ local why="$1" logfile="$2";shift 2; if ! "$@" >"$logfile" 2>&1;then fail "$why failed. Raw development output is not published.";fi; }
 cleanup(){
-  local rc=$? report_rc=1
+  local rc=$? report_rc=1 cleanup_ok=true report_exit cleanup_state
   trap - EXIT
   set +e
   if ((rc!=0));then record "$PHASE" failed;fi
@@ -42,12 +42,24 @@ cleanup(){
     wait "$EMUPID" 2>/dev/null || :
   fi
   if [[ "$ADB_OWNED" == true && -n "$ADB" ]];then timeout 10 "$ADB" kill-server >/dev/null 2>&1 || :;fi
-  PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/aggregate.py" --work "$W" --out "$REPORT/summary.json" --exit-code "$rc"
+  # Module downloads contain intentionally read-only Go module directories.
+  # Use the exact pinned Go executable and explicitly isolated GOMODCACHE
+  # rather than leaking thousands of rm permission/path errors to public logs.
+  PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/cleanup_owned.py" clear-modcache "$W" "$RUNNER_TEMP" || cleanup_ok=false
+  report_exit=$rc
+  if [[ "$cleanup_ok" != true ]];then report_exit=1;fi
+  PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/aggregate.py" --work "$W" --out "$REPORT/summary.json" --exit-code "$report_exit"
   report_rc=$?
-  # Only own new runner directory: no signed APK, key, raw test/guest logs,
-  # generated media, toolchain, local project or guest device is retained.
-  if [[ "$W" == "$RUNNER_TEMP"/cut-android-ci.* && -d "$W" && ! -L "$W" ]];then rm -rf -- "$W";fi
+  # Remove only the exact private scratch directory, never other runner files.
+  PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/cleanup_owned.py" remove-work "$W" "$RUNNER_TEMP" || cleanup_ok=false
+  cleanup_state=passed
+  if [[ "$cleanup_ok" != true ]];then cleanup_state=failed;fi
+  # Record actual final cleanup result; failed cleanup cannot leave a passing
+  # aggregate or successful job. Only this controlled public JSON is retained.
+  PYTHONDONTWRITEBYTECODE=1 python3 "$HERE/cleanup_owned.py" finish-summary "$REPORT/summary.json" "$cleanup_state" || { rm -f -- "$REPORT/summary.json" >/dev/null 2>&1;echo 'Could not finalize aggregate-only cleanup evidence.' >&2;exit 1; }
+  printf 'Private Android CI cleanup: %s\n' "$cleanup_state"
   if ((rc!=0));then exit "$rc";fi
+  [[ "$cleanup_ok" == true ]] || exit 1
   exit "$report_rc"
 }
 trap cleanup EXIT
@@ -94,7 +106,7 @@ sudo chmod u+rw /dev/kvm
 PHASE=tools
 mkdir -m 700 "$W/home" "$W/tmp"
 export HOME="$W/home" TMPDIR="$W/tmp"
-unset ANDROID_HOME ANDROID_SDK_ROOT ANDROID_NDK_HOME ANDROID_BUILD_TOOLS JAVA_HOME GOPATH GOCACHE GOFLAGS
+unset ANDROID_HOME ANDROID_SDK_ROOT ANDROID_NDK_HOME ANDROID_BUILD_TOOLS JAVA_HOME GOPATH GOMODCACHE GOCACHE GOFLAGS
 unset ANDROID_SERIAL ADB_SERVER_SOCKET ADB_VENDOR_KEYS ANDROID_VENDOR_KEYS ANDROID_SDK_HOME ANDROID_ADB_SERVER_ADDRESS
 export GOTOOLCHAIN=local GOWORK=off GOENV=off PYTHONDONTWRITEBYTECODE=1
 export GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org GOPRIVATE= GONOPROXY= GONOSUMDB= GOINSECURE=
@@ -111,7 +123,7 @@ python3 "$CI/provision.py" --show-diagnostics "$W/tool-steps" || fail 'Tool prov
 export JAVA_HOME="$W/tools/jdk" ANDROID_HOME="$W/tools/android-sdk"
 export ANDROID_SDK_ROOT="$ANDROID_HOME" ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
 export ANDROID_BUILD_TOOLS="$ANDROID_HOME/build-tools/36.0.0"
-export GOPATH="$W/tools/gopath" GOCACHE="$W/tools/gocache"
+export GOPATH="$W/tools/gopath" GOMODCACHE="$W/tools/gopath/pkg/mod" GOCACHE="$W/tools/gocache"
 export PATH="$W/tools/fixture-bin:$W/tools/go/bin:$GOPATH/bin:$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$PATH"
 [[ "$(command -v ffmpeg)" == "$W/tools/fixture-bin/ffmpeg" && "$(command -v ffprobe)" == "$W/tools/fixture-bin/ffprobe" ]] || fail 'Verified fixture binaries not active.'
 [[ "$(go env GOVERSION)" == go1.27.5 ]] || fail 'Pinned Go version not active.'

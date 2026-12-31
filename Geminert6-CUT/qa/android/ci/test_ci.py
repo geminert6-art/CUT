@@ -12,8 +12,9 @@ import unittest
 from unittest import mock
 
 import provision
+import cleanup_owned
 
-from aggregate import aggregate,approved_signing,CHECKS,PHASES,observed_gate
+from aggregate import aggregate,approved_signing,CHECKS,PHASES,observed_gate,gate_diagnostics
 from verify_fixture_media import verify_video,verify_audio
 from provision import read_lock, LOCK
 from verify_apks import signer,validate_badging,validate_permissions
@@ -113,6 +114,41 @@ class ToolProvisionTest(unittest.TestCase):
                 command.assert_not_called()
             self.assertFalse((root/"fixture-ubuntu.list").exists())
             self.assertEqual(p.read_text(),"fixture-presence started\nfixture-presence failed\n")
+
+
+class CleanupAndDiagnosticsTest(unittest.TestCase):
+    def test_refuse_unowned_or_aliased_cleanup_scope(self):
+        with tempfile.TemporaryDirectory() as t:
+            root=pathlib.Path(t); good=root/"cut-android-ci.ABC12345";good.mkdir(mode=0o700)
+            wrong=root/"unrelated";wrong.mkdir(mode=0o700);(wrong/"keep").write_text("synthetic")
+            alias=root/"cut-android-ci.AAAAAAAA";alias.symlink_to(wrong)
+            for path in (wrong,alias):
+                with self.assertRaises(ValueError):cleanup_owned.remove_work(path,root)
+            self.assertTrue((wrong/"keep").exists())
+            tools=good/"tools";tools.mkdir();(tools/"gopath").symlink_to(wrong)
+            with self.assertRaises(ValueError):cleanup_owned.clear_module_cache(good,root)
+            self.assertTrue((wrong/"keep").exists())
+            cleanup_owned.remove_work(good,root)
+            self.assertTrue((wrong/"keep").exists())
+            report=root/"cut-android-summary";report.mkdir();p=report/"summary.json"
+            p.write_text('{"passed":true}')
+            cleanup_owned.finish_summary(p,"failed")
+            self.assertEqual(json.loads(p.read_text()),{"passed":False,"cleanup":"failed"})
+
+    def test_qualification_diagnostics_are_bounded_and_informational(self):
+        with tempfile.TemporaryDirectory() as t:
+            w=pathlib.Path(t);q=w/"qualification";q.mkdir();p=q/"steps.tsv"
+            p.write_text("apk-preflight\tstarted\napk-preflight\tpassed\nguest-preflight\tstarted\nguest-preflight\tfailed\n")
+            (q/"failure-category.json").write_text('{"failureCategory":"framework-instrumentation-failed","secret":"PRIVATE_SYNTHETIC_DETAIL"}')
+            d=gate_diagnostics(w)
+            self.assertTrue(d["traceValid"]);self.assertEqual(d["steps"]["guest-preflight"],"failed")
+            self.assertEqual(d["failureCategory"],"framework-instrumentation-failed")
+            self.assertNotIn("PRIVATE_SYNTHETIC_DETAIL",json.dumps(d))
+            (q/"failure-category.json").write_text('{"failureCategory":"PRIVATE_SYNTHETIC_DETAIL"}')
+            p.write_text("apk-preflight\tstarted\nPRIVATE_SYNTHETIC_DETAIL\tpassed\n")
+            d=gate_diagnostics(w)
+            self.assertFalse(d["traceValid"]);self.assertEqual(d["failureCategory"],"unavailable")
+            self.assertNotIn("PRIVATE_SYNTHETIC_DETAIL",json.dumps(d))
 
 class GateTest(unittest.TestCase):
     def setUp(self):

@@ -12,6 +12,48 @@ REQUIRED=(
  'MainActivity launch',
  'native qualification. Manual SAF, accessibility and real device hardware matrix remain required.',
 )
+
+# No raw text, host paths, test exception messages or arbitrary package
+# manager error codes may leave the disposable private guest job.
+FAILURE_RULES=(
+ ("install-test-only",r"\bINSTALL_FAILED_TEST_ONLY\b"),
+ ("install-invalid-apk",r"\bINSTALL_FAILED_INVALID_APK\b|\bINSTALL_PARSE_FAILED_[A-Z_]+\b"),
+ ("install-signature",r"\bINSTALL_FAILED_UPDATE_INCOMPATIBLE\b|\bINSTALL_FAILED_BAD_SIGNATURE\b|signature.{0,160}(?:does not match|does not have|not match|matching target)|not signed with (?:the )?same"),
+ ("install-abi",r"\bINSTALL_FAILED_NO_MATCHING_ABIS\b"),
+ ("install-storage",r"\bINSTALL_FAILED_INSUFFICIENT_STORAGE\b"),
+ ("install-sdk",r"\bINSTALL_FAILED_OLDER_SDK\b|\bINSTALL_FAILED_NEWER_SDK\b"),
+ ("install-version",r"\bINSTALL_FAILED_VERSION_DOWNGRADE\b"),
+ ("install-dependency",r"\bINSTALL_FAILED_MISSING_SHARED_LIBRARY\b"),
+ ("install-dexopt",r"\bINSTALL_FAILED_DEXOPT\b"),
+ ("install-internal",r"\bINSTALL_FAILED_INTERNAL_ERROR\b"),
+ ("framework-runner-not-found",r"Unable to find instrumentation info|No instrumentation found|instrumentation registration missing"),
+ ("framework-permission-denied",r"Permission Denial.{0,200}instrumentation|not allowed.{0,200}instrumentation|instrumentation.{0,200}not allowed|SecurityException"),
+ ("runtime-class-not-found",r"ClassNotFoundException|NoClassDefFoundError|VerifyError"),
+ ("runtime-native-link",r"UnsatisfiedLinkError|dlopen failed"),
+ ("framework-runner-instantiation",r"Unable to instantiate instrumentation|Unable to create instrumentation"),
+ ("framework-runner-start",r"Unable to start instrumentation|Unable to start Instrumentation"),
+ ("framework-process-crashed",r"Process crashed|shortMsg=Process crashed|FATAL EXCEPTION"),
+ ("journal-private-entry",r"unsafe or unavailable private CUT entry|private fixture dir unavailable"),
+ ("runtime-permission-denied",r"Permission denied|EACCES|Operation not permitted|EPERM"),
+ ("runtime-read-only",r"Read-only file system|EROFS"),
+ ("runtime-file-missing",r"No such file or directory|FileNotFoundException"),
+ ("runtime-io",r"IOException"),
+ ("framework-instrumentation-aborted",r"INSTRUMENTATION_ABORTED"),
+ ("framework-instrumentation-failed",r"INSTRUMENTATION_FAILED"),
+ ("native-assertion-failed",r"FAIL native qualification"),
+)
+FAILURE_CATEGORIES=frozenset(k for k,_ in FAILURE_RULES)|{"none","timeout","nonzero-exit","unknown-failure","unavailable"}
+GATE_STEPS=("apk-preflight","guest-preflight","fresh-target","install-app","install-test",
+            "runner-registration","capture-instrumentation","native-result","post-apk-sha","record-identity")
+
+
+def failure_category(raw,exit_code,passed=False):
+    if passed:return "none"
+    if exit_code==124:return "timeout"
+    for label,pattern in FAILURE_RULES:
+        if re.search(pattern,raw,re.I):return label
+    return "nonzero-exit" if exit_code else "unknown-failure"
+
 def summarize(raw:str, exit_code:int)->dict:
     # Instrumentation can split stream lines or add an INSTRUMENTATION prefix;
     # require exact individual expected marker text and final result code.
@@ -23,14 +65,16 @@ def summarize(raw:str, exit_code:int)->dict:
     codes=re.findall(r'^INSTRUMENTATION_CODE:\s*(-?\d+)\s*$',raw,re.M)
     failed=bool(re.search(r'(?:^|\n)(?:INSTRUMENTATION_(?:STATUS|RESULT): stream=\s*)?\s*FAIL\b|INSTRUMENTATION_FAILED|INSTRUMENTATION_ABORTED',raw,re.M))
     results={name:('passed' if name in found else 'not-observed') for name in REQUIRED}
+    passed=exit_code==0 and codes==['-1'] and not failed and all(v=='passed' for v in results.values())
     return {'scope':'CUT actual disposable Android emulator instrumentation; not real device certification',
             'instrumentExit':exit_code,'resultCode':codes[-1] if len(codes)==1 else None,
-            'checks':results,'explicitFailure':failed,
-            'passed':exit_code==0 and codes==['-1'] and not failed and all(v=='passed' for v in results.values())}
+            'checks':results,'explicitFailure':failed,'failureCategory':failure_category(raw,exit_code,passed),
+            'passed':passed}
 def main():
-    p=argparse.ArgumentParser();p.add_argument('--log',type=Path,required=True);p.add_argument('--exit-code',type=int,required=True);p.add_argument('--out',type=Path,required=True);a=p.parse_args()
-    if not a.log.is_file() or a.log.stat().st_size>4<<20:raise SystemExit('Missing or oversized instrumentation output')
-    data=summarize(a.log.read_text(encoding='utf-8',errors='replace'),a.exit_code)
+    p=argparse.ArgumentParser();p.add_argument('--log',type=Path,required=True);p.add_argument('--exit-code',type=int,required=True);p.add_argument('--out',type=Path,required=True);p.add_argument('--diagnose-only',action='store_true');a=p.parse_args()
+    if not a.log.is_file() or a.log.is_symlink() or a.log.stat().st_size>4<<20:raise SystemExit('Missing or oversized instrumentation output')
+    raw=a.log.read_text(encoding='utf-8',errors='replace')
+    data={'failureCategory':failure_category(raw,a.exit_code)} if a.diagnose_only else summarize(raw,a.exit_code)
     with a.out.open('x',encoding='utf-8') as f:json.dump(data,f,sort_keys=True,indent=2);f.write('\n')
-    print(json.dumps(data,sort_keys=True));return 0 if data['passed'] else 1
+    print(json.dumps(data,sort_keys=True));return 0 if a.diagnose_only or data['passed'] else 1
 if __name__=='__main__':sys.exit(main())

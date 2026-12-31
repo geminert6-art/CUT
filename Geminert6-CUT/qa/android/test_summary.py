@@ -1,5 +1,5 @@
-import unittest
-from qualification_summary import REQUIRED,summarize
+import hashlib,json,os,pathlib,subprocess,tempfile,unittest
+from qualification_summary import REQUIRED,GATE_STEPS,summarize
 class SummaryTest(unittest.TestCase):
  def test_actual_style_markers(self):
   raw='\n'.join('INSTRUMENTATION_STATUS: stream=\nPASS '+x+'\nINSTRUMENTATION_STATUS_CODE: 0' for x in REQUIRED)+'\nINSTRUMENTATION_CODE: -1\n'
@@ -10,4 +10,61 @@ class SummaryTest(unittest.TestCase):
   self.assertFalse(summarize(raw+'\nINSTRUMENTATION_RESULT: stream=\nFAIL native qualification: test error\n',0)['passed'])
   self.assertFalse(summarize(raw+'INSTRUMENTATION_CODE: -1\n',0)['passed'])
  def test_not_build_log(self):self.assertFalse(summarize('APK built\nTest runner compiled\nINSTRUMENTATION_CODE: -1\n',0)['passed'])
+
+ def test_framework_failure_category_never_contains_raw_details(self):
+  raw="INSTRUMENTATION_STATUS: Error=Unable to find instrumentation info for: SYNTHETIC_PRIVATE_DETAIL\nINSTRUMENTATION_FAILED: SYNTHETIC_PRIVATE_DETAIL\n"
+  result=summarize(raw,0)
+  self.assertEqual(result["failureCategory"],"framework-runner-not-found")
+  self.assertIsNone(result["resultCode"]);self.assertTrue(result["explicitFailure"]);self.assertFalse(result["passed"])
+  self.assertNotIn("SYNTHETIC_PRIVATE_DETAIL",json.dumps(result))
+  for raw,category in (("INSTRUMENTATION_FAILED: UnsatisfiedLinkError file=/private", "runtime-native-link"),
+                       ("INSTRUMENTATION_FAILED: NoClassDefFoundError private", "runtime-class-not-found"),
+                       ("INSTRUMENTATION_FAILED: private arbitrary error","framework-instrumentation-failed"),
+                       ("INSTALL_FAILED_NO_MATCHING_ABIS /private","install-abi")):
+   self.assertEqual(summarize(raw,0)["failureCategory"],category)
+
+ def test_emulator_wrapper_fake_adb_classification_and_trace(self):
+  # This is a local harness regression test using only an explicitly synthetic
+  # executable. It is NOT Android installation or instrumentation evidence.
+  gate=pathlib.Path(__file__).resolve().with_name("run-emulator-gate.sh")
+  with tempfile.TemporaryDirectory() as t:
+   root=pathlib.Path(t)
+   app=root/"fake-app.apk";test=root/"fake-test.apk";app.write_bytes(b"synthetic app");test.write_bytes(b"synthetic test")
+   fake=root/"fake-adb";fake.write_text(r"""#!/usr/bin/env python3
+import os,sys
+a=sys.argv[1:]
+assert a[:2]==["-s","emulator-5584"];a=a[2:]
+mode=os.environ["FAKE_ADB_MODE"]
+if a==["get-state"]:print("device")
+elif a[:2]==["shell","getprop"]:
+ print({"ro.kernel.qemu":"1","sys.boot_completed":"1","ro.build.version.sdk":"34"}[a[2]])
+elif a[:3]==["shell","pm","path"]:sys.exit(1)
+elif a[0]=="install":
+ if mode=="install-fail":print("Failure [INSTALL_FAILED_NO_MATCHING_ABIS: PRIVATE_SYNTHETIC_DETAIL]");sys.exit(1)
+ print("Performing Streamed Install\nSuccess")
+elif a[:4]==["shell","pm","list","instrumentation"]:
+ if mode!="registration-fail":print("instrumentation:org.geminert6.cut.qualification/org.geminert6.cut.NativeQualification (target=org.geminert6.cut)")
+elif a[:4]==["shell","am","instrument","-w"]:
+ if mode=="framework-fail":print("INSTRUMENTATION_STATUS: Error=Unable to find instrumentation info for: PRIVATE_SYNTHETIC_DETAIL\nINSTRUMENTATION_FAILED: PRIVATE_SYNTHETIC_DETAIL")
+ else:print(os.environ["SYNTHETIC_SUCCESS_MARKERS"])
+else:raise SystemExit(19)
+""")
+   fake.chmod(0o700)
+   env={**os.environ,"CUT_QA_ADB":str(fake),"CUT_QA_SERIAL":"emulator-5584","CUT_QA_APP":str(app),"CUT_QA_TEST":str(test),
+        "CUT_QA_APP_SHA256":hashlib.sha256(app.read_bytes()).hexdigest(),"CUT_QA_TEST_SHA256":hashlib.sha256(test.read_bytes()).hexdigest(),
+        "SYNTHETIC_SUCCESS_MARKERS":"\n".join("PASS "+marker for marker in REQUIRED)+"\nINSTRUMENTATION_CODE: -1\n"}
+   for mode,phase,category in (("install-fail","install-app","install-abi"),("registration-fail","runner-registration","framework-runner-not-found"),("framework-fail","native-result","framework-runner-not-found"),("success",None,"none")):
+    report=root/mode
+    r=subprocess.run(["bash",str(gate)],env={**env,"CUT_QA_REPORT":str(report),"FAKE_ADB_MODE":mode},cwd=root,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=20)
+    self.assertEqual(r.returncode==0,mode=="success")
+    trace=(report/"steps.tsv").read_text()
+    if phase:
+     self.assertTrue(trace.endswith(phase+"\tfailed\n"),trace)
+     self.assertFalse((report/"identity.json").exists())
+    else:
+     self.assertTrue((report/"identity.json").exists());self.assertEqual(trace.splitlines()[-1],"record-identity\tpassed")
+    result=report/"qualification.json"
+    if not result.exists():result=report/"failure-category.json"
+    self.assertEqual(json.loads(result.read_text())["failureCategory"],category)
+    self.assertNotIn("PRIVATE_SYNTHETIC_DETAIL",result.read_text())
 if __name__=='__main__':unittest.main()

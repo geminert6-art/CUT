@@ -301,7 +301,7 @@ def main():
     with trace.step("emulator-layout"):
         require((sdk/"emulator/emulator").is_file() and (sdk/"system-images/android-34/default/x86_64/system.img").stat().st_size>0,"official emulator/system image missing")
     env={**os.environ,"GOTOOLCHAIN":"local","GOWORK":"off","GOENV":"off",
-         "GOPATH":str(root/"gopath"),"GOCACHE":str(root/"gocache"),
+         "GOPATH":str(root/"gopath"),"GOMODCACHE":str(root/"gopath/pkg/mod"),"GOCACHE":str(root/"gocache"),
          "GOPROXY":"https://proxy.golang.org","GOSUMDB":"sum.golang.org",
          "GOPRIVATE":"","GONOSUMDB":"","GONOPROXY":"","GOINSECURE":"",
          "GOFLAGS":"-buildvcs=false","PATH":str(root/"go/bin")+":"+os.environ["PATH"]}
