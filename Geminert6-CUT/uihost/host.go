@@ -359,6 +359,12 @@ func (h *host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case read && strings.HasPrefix(r.URL.Path, "/high/exports/"):
+		if h.High == nil {
+			fail(w, 404, "High-profile development editor unavailable")
+			return
+		}
+		h.High.serveExport(w, r)
 	case strings.HasPrefix(r.URL.Path, "/api/high/"):
 		if h.High == nil {
 			fail(w, 404, "High-profile development editor unavailable")
@@ -1355,7 +1361,7 @@ func (h *host) quit(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "Local close unavailable")
 		return
 	}
-	if (h.importing || h.exporting || h.packaging || h.companionBusy || h.visualJobs > 0) && !confirm {
+	if (h.importing || h.exporting || h.packaging || h.companionBusy || h.visualJobs > 0 || h.High.busy()) && !confirm {
 		h.mu.Unlock()
 		fail(w, 409, "Active local work is running. Confirm cancellation and close CUT.")
 		return

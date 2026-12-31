@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/geminert6-art/cut/streammedia"
 	"github.com/geminert6-art/cut/timeline"
 	"github.com/geminert6-art/cut/timeline2"
 	"io"
@@ -26,17 +27,24 @@ type highMeta struct {
 	Title     string `json:"title"`
 }
 type highProject struct {
-	Meta highMeta
-	Dir  string
-	J    *timeline2.Journal
+	Meta    highMeta
+	Dir     string
+	J       *timeline2.Journal
+	Records map[string]*highRecord
 }
 type highWorkspace struct {
-	mu       sync.Mutex
-	root     string
-	identity os.FileInfo
-	active   *highProject
-	closing  bool
-	tools    mediaTools
+	mu             sync.Mutex
+	root           string
+	identity       os.FileInfo
+	active         *highProject
+	closing        bool
+	tools          mediaTools
+	importJob      *highImport
+	importRequests map[string]*highImport
+	renderJob      *highRender
+	renderRequests map[string]*highRender
+	exported       *highExport
+	wg             sync.WaitGroup
 }
 type highState struct {
 	WorkspaceID  string              `json:"workspaceId"`
@@ -44,6 +52,7 @@ type highState struct {
 	ProjectTitle string              `json:"projectTitle"`
 	Head         *timeline2.Head     `json:"head,omitempty"`
 	Document     *timeline2.Document `json:"document,omitempty"`
+	SourceViews  []highSourceView    `json:"sourceViews"`
 	Plan         *timeline2.Plan     `json:"plan,omitempty"`
 	Capabilities map[string]bool     `json:"capabilities"`
 }
@@ -85,7 +94,7 @@ func newHighWorkspace(path string, t mediaTools) (*highWorkspace, error) {
 	if e != nil {
 		return nil, e
 	}
-	return &highWorkspace{root: path, identity: i, tools: t}, nil
+	return &highWorkspace{root: path, identity: i, tools: t, importRequests: map[string]*highImport{}, renderRequests: map[string]*highRender{}}, nil
 }
 func (h *highWorkspace) check() error {
 	if h.closing {
@@ -99,8 +108,23 @@ func (h *highWorkspace) check() error {
 }
 func (h *highWorkspace) close() {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	h.closing = true
+	if j := h.importJob; j.busy() {
+		if j.State == "uploading" {
+			h.finishImport(j, "cancelled", "")
+		} else {
+			j.Cancel()
+		}
+	}
+	if j := h.renderJob; j.busy() {
+		j.Cancel()
+	}
+	h.mu.Unlock()
+	h.wg.Wait()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.retire(h.exported)
+	h.exported = nil
 	if h.active != nil {
 		_ = h.active.J.Close()
 		h.active = nil
@@ -168,7 +192,26 @@ func (h *highWorkspace) load(ctx context.Context, id string) (*highProject, erro
 		j.Close()
 		return nil, errors.New("Invalid saved project identity")
 	}
-	return &highProject{m, dir, j}, nil
+	d, e := j.Document()
+	if e != nil {
+		j.Close()
+		return nil, e
+	}
+	records := map[string]*highRecord{}
+	for _, src := range d.Sources {
+		if ctx.Err() != nil {
+			j.Close()
+			return nil, ctx.Err()
+		}
+		if rec, x := loadHighRecord(ctx, filepath.Join(dir, "assets", src.AssetID), src); x == nil {
+			records[src.AssetID] = rec
+		}
+	}
+	if ctx.Err() != nil {
+		j.Close()
+		return nil, ctx.Err()
+	}
+	return &highProject{Meta: m, Dir: dir, J: j, Records: records}, nil
 }
 func (h *highWorkspace) activate(p *highProject) {
 	old := h.active
@@ -198,10 +241,31 @@ func (h *highWorkspace) current() (highState, error) {
 	if e != nil {
 		return s, e
 	}
-	caps["edit"] = true
-	caps["undo"] = head.CanUndo
-	caps["redo"] = head.CanRedo
-	return highState{WorkspaceID: head.WorkspaceID, RevisionID: head.RevisionID, ProjectTitle: h.active.Meta.Title, Head: &head, Document: &d, Plan: &p, Capabilities: caps}, nil
+	caps["edit"] = !h.highBusy()
+	caps["render"] = false
+	if !h.highBusy() && p.Frames > 0 && p.FrameRate.Denominator == 1 && (p.FrameRate.Numerator == 30 || p.FrameRate.Numerator == 240) && p.Frames <= p.FrameRate.Numerator*300 && h.tools.FFmpeg != "" && h.tools.FFprobe != "" {
+		if _, x := d.DirectCutPlan(); x == nil {
+			ready := true
+			for _, src := range d.Sources {
+				if !h.active.Records[src.AssetID].available(src) {
+					ready = false
+				}
+			}
+			if hasAudioClips(d) {
+				_, x = streammedia.AdmitDirectAV(d, h.renderOpts(h.active, d))
+				ready = ready && x == nil
+			} else {
+				ready = ready && len(d.Tracks) == 1
+			}
+			caps["render"] = ready
+		}
+	}
+	caps["import"] = !h.highBusy() && h.tools.FFmpeg != "" && h.tools.FFprobe != ""
+	caps["newProject"] = !h.highBusy()
+	caps["openProject"] = !h.highBusy()
+	caps["undo"] = head.CanUndo && !h.highBusy()
+	caps["redo"] = head.CanRedo && !h.highBusy()
+	return highState{WorkspaceID: head.WorkspaceID, RevisionID: head.RevisionID, ProjectTitle: h.active.Meta.Title, Head: &head, Document: &d, Plan: &p, SourceViews: h.active.views(d), Capabilities: caps}, nil
 }
 func (h *highWorkspace) pinned(o map[string]json.RawMessage) bool {
 	ws, e := str(o["workspaceId"])
@@ -252,6 +316,24 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	if r.Method == "GET" {
 		switch path {
+		case "/api/high/jobs/current":
+			var v *highImportView
+			if j := h.importJob; j != nil && h.active != nil && j.Workspace == h.active.Meta.ID {
+				q := j.view()
+				v = &q
+			}
+			var render *highRenderView
+			var receipt *highExportView
+			if j := h.renderJob; j != nil && h.active != nil && j.Workspace == h.active.Meta.ID {
+				q := j.view()
+				render = &q
+			}
+			if h.exported != nil && h.active != nil && h.exported.view.WorkspaceID == h.active.Meta.ID {
+				q := h.exported.view
+				receipt = &q
+			}
+			jsonBody(w, 200, map[string]any{"import": v, "render": render, "export": receipt})
+			return
 		case "/api/high/state":
 			h.respond(w)
 			return
@@ -276,9 +358,34 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 		fail(w, 404, "Unknown operation")
 		return
 	}
+	if strings.HasPrefix(path, "/api/high/import/chunk/") {
+		h.chunkImport(w, r, strings.TrimPrefix(path, "/api/high/import/chunk/"))
+		return
+	}
 	o, e := highReadObject(w, r)
 	if e != nil {
 		fail(w, 400, "Invalid bounded JSON command")
+		return
+	}
+	switch path {
+	case "/api/high/render/start":
+		h.startRender(w, r, o)
+		return
+	case "/api/high/render/cancel":
+		h.cancelRender(w, o)
+		return
+	case "/api/high/import/start":
+		h.startImport(w, r, o)
+		return
+	case "/api/high/import/finish":
+		h.beginVerifyImport(w, r, o)
+		return
+	case "/api/high/jobs/cancel-request":
+		h.cancelImport(w, o)
+		return
+	}
+	if h.highBusy() {
+		fail(w, 409, "Local source job running")
 		return
 	}
 	if path == "/api/high/reopen" {
@@ -369,7 +476,7 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 			fail(w, 409, "Created project retained; reopen to review")
 			return
 		}
-		h.activate(&highProject{m, dir, j})
+		h.activate(&highProject{Meta: m, Dir: dir, J: j, Records: map[string]*highRecord{}})
 		h.respond(w)
 	case "/api/high/open":
 		if !fields(o, "workspaceId", "revisionId", "targetWorkspaceId") {
@@ -423,4 +530,13 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 	default:
 		fail(w, 404, "Unknown high-profile operation")
 	}
+}
+
+func (h *highWorkspace) busy() bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.highBusy()
 }

@@ -1,0 +1,310 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"github.com/geminert6-art/cut/streammedia"
+	"github.com/geminert6-art/cut/timeline"
+	"github.com/geminert6-art/cut/timeline2"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const highRenderBytes int64 = 512 << 20
+
+type highRender struct {
+	ID, RequestID, Workspace, Revision, State, Error string
+	Project                                          *highProject
+	Doc                                              timeline2.Document
+	Records                                          map[string]streammedia.DirectAsset
+	Ctx                                              context.Context
+	Cancel                                           context.CancelFunc
+	Phase                                            string
+	Completed, Total                                 int64
+	Receipt                                          *highExportView
+}
+type highExportView struct {
+	WorkspaceID      string         `json:"workspaceId"`
+	RevisionID       string         `json:"revisionId"`
+	DownloadURL      string         `json:"downloadUrl"`
+	SHA256           string         `json:"sha256"`
+	Bytes            int64          `json:"bytes"`
+	Frames           int64          `json:"frames"`
+	Width            int            `json:"width"`
+	Height           int            `json:"height"`
+	Rate             timeline2.Time `json:"frameRate"`
+	PresentedSamples int64          `json:"presentedSamples"`
+	Audio            bool           `json:"audio"`
+}
+type highRenderView struct {
+	ID          string          `json:"id"`
+	RequestID   string          `json:"requestId"`
+	WorkspaceID string          `json:"workspaceId"`
+	RevisionID  string          `json:"revisionId"`
+	State       string          `json:"state"`
+	Error       string          `json:"error,omitempty"`
+	Phase       string          `json:"phase,omitempty"`
+	Completed   int64           `json:"completed"`
+	Total       int64           `json:"total"`
+	Receipt     *highExportView `json:"receipt,omitempty"`
+}
+type highExport struct {
+	token   string
+	result  *streammedia.DirectResult
+	info    os.FileInfo
+	view    highExportView
+	refs    int
+	retired bool
+}
+
+func (j *highRender) busy() bool { return j != nil && j.State == "rendering" }
+func (j *highRender) view() highRenderView {
+	return highRenderView{j.ID, j.RequestID, j.Workspace, j.Revision, j.State, j.Error, j.Phase, j.Completed, j.Total, j.Receipt}
+}
+func (h *highWorkspace) renderOpts(p *highProject, doc timeline2.Document) streammedia.DirectAVOptions {
+	return streammedia.DirectAVOptions{DirectOptions: streammedia.DirectOptions{JobRoot: filepath.Join(p.Dir, "jobs"), MaxAssetBytes: highMaxAsset, MaxSpoolBytes: highRenderBytes, MaxOutputBytes: highRenderBytes, MaxFrames: doc.Output.FrameRate.Numerator * 300, MaxClips: 64, MaxDecodedFrames: 1200000, Reserve: func(c context.Context, dir string, n int64) (func(), error) {
+		if c.Err() != nil {
+			return nil, c.Err()
+		}
+		free, e := highFree(dir)
+		if e != nil || n < 1 || n > free-highReserveFloor {
+			return nil, errors.New("Working storage unavailable")
+		}
+		return func() {}, nil
+	}, OnOrphan: func(r *streammedia.DirectResult) { /* retained private candidate, never published */ }}, MaxPCMSpoolBytes: 512 << 20, MaxPCMDecodeSamples: 4 * timeline2.MaxSamples, MuxReserveBytes: streammedia.MinAVMuxReserve}
+}
+func hasAudioClips(d timeline2.Document) bool {
+	for _, t := range d.Tracks {
+		if t.Kind == "audio" && len(t.Clips) > 0 {
+			return true
+		}
+	}
+	return false
+}
+func (h *highWorkspace) startRender(w http.ResponseWriter, r *http.Request, o map[string]json.RawMessage) {
+	if !fields(o, "workspaceId", "revisionId", "requestId") {
+		fail(w, 400, "Exact render scope required")
+		return
+	}
+	ws, a := str(o["workspaceId"])
+	rev, b := str(o["revisionId"])
+	req, c := str(o["requestId"])
+	if a != nil || b != nil || c != nil || !assetID.MatchString(ws) || !assetID.MatchString(rev) || !assetID.MatchString(req) {
+		fail(w, 400, "Invalid render scope")
+		return
+	}
+	if old := h.renderRequests[req]; old != nil {
+		if old.Workspace != ws || old.Revision != rev {
+			fail(w, 409, "Render request already bound")
+			return
+		}
+		jsonBody(w, 200, old.view())
+		return
+	}
+	if h.active == nil || !h.pinned(o) || h.highBusy() || len(h.renderRequests) >= 512 {
+		fail(w, 409, "Current idle saved workspace required")
+		return
+	}
+	d, e := h.active.J.Document()
+	if e != nil {
+		fail(w, 409, "Saved timeline unavailable")
+		return
+	}
+	p, e := d.DirectCutPlan()
+	if e != nil || p.Frames > p.FrameRate.Numerator*300 || p.FrameRate.Denominator != 1 || (p.FrameRate.Numerator != 30 && p.FrameRate.Numerator != 240) {
+		fail(w, 400, "Current development renderer requires contiguous exact-rate cuts up to five minutes")
+		return
+	}
+	rec := map[string]streammedia.DirectAsset{}
+	for _, s := range d.Sources {
+		a := h.active.Records[s.AssetID]
+		if !a.available(s) {
+			fail(w, 409, "Verified original unavailable")
+			return
+		}
+		rec[s.AssetID] = streammedia.DirectAsset{Path: filepath.Join(a.Dir, "original.mp4"), SHA256: a.Receipt.SHA256, Bytes: a.Receipt.Bytes}
+	}
+	if hasAudioClips(d) {
+		if _, e = streammedia.AdmitDirectAV(d, h.renderOpts(h.active, d)); e != nil {
+			fail(w, 400, "Current A/V profile requires separate stereo PCM and one contiguous exact video layer")
+			return
+		}
+	} else if len(d.Tracks) != 1 {
+		fail(w, 400, "Current silent profile requires one enabled video track")
+		return
+	}
+	dir := filepath.Join(h.active.Dir, "jobs")
+	if e = os.Mkdir(dir, 0700); e != nil && !os.IsExist(e) {
+		fail(w, 409, "Private render directory unavailable")
+		return
+	}
+	if ordinaryDir(dir) != nil {
+		fail(w, 409, "Render directory changed")
+		return
+	}
+	id, e := timeline.NewID()
+	if e != nil {
+		fail(w, 500, "Render ID unavailable")
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	j := &highRender{ID: id, RequestID: req, Workspace: ws, Revision: rev, State: "rendering", Project: h.active, Doc: d, Records: rec, Ctx: ctx, Cancel: cancel}
+	h.renderJob = j
+	h.renderRequests[req] = j
+	h.wg.Add(1)
+	go h.runRender(j)
+	jsonBody(w, 200, j.view())
+}
+func (h *highWorkspace) cancelRender(w http.ResponseWriter, o map[string]json.RawMessage) {
+	if !fields(o, "workspaceId", "revisionId", "requestId") {
+		fail(w, 400, "Exact render scope required")
+		return
+	}
+	ws, a := str(o["workspaceId"])
+	rev, b := str(o["revisionId"])
+	req, c := str(o["requestId"])
+	if a != nil || b != nil || c != nil || !assetID.MatchString(req) {
+		fail(w, 400, "Invalid render scope")
+		return
+	}
+	j := h.renderRequests[req]
+	if j == nil {
+		if !h.pinned(o) || h.active == nil || len(h.renderRequests) >= 512 {
+			fail(w, 409, "Current workspace required")
+			return
+		}
+		id, e := timeline.NewID()
+		if e != nil {
+			fail(w, 500, "Job ID unavailable")
+			return
+		}
+		j = &highRender{ID: id, RequestID: req, Workspace: ws, Revision: rev, State: "cancelled"}
+		h.renderRequests[req] = j
+	} else if j.Workspace != ws || j.Revision != rev {
+		fail(w, 409, "Render scope differs")
+		return
+	} else if j.busy() {
+		j.Cancel()
+	}
+	jsonBody(w, 200, j.view())
+}
+func (h *highWorkspace) retire(v *highExport) {
+	if v == nil {
+		return
+	}
+	v.retired = true
+	if v.refs == 0 {
+		_ = v.result.Cleanup()
+	}
+}
+func (h *highWorkspace) runRender(j *highRender) {
+	defer h.wg.Done()
+	ctx, cancel := context.WithTimeout(j.Ctx, 20*time.Minute)
+	defer cancel()
+	defer j.Cancel()
+	o := h.renderOpts(j.Project, j.Doc)
+	o.Progress = func(p string, n, total int64) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		j.Phase = p
+		j.Completed = n
+		j.Total = total
+	}
+	t := streammedia.DirectTools{FFmpeg: h.tools.FFmpeg, FFprobe: h.tools.FFprobe}
+	var out *streammedia.DirectResult
+	var e error
+	var samples int64
+	audio := hasAudioClips(j.Doc)
+	if audio {
+		var r *streammedia.DirectAVResult
+		r, e = streammedia.RenderDirectAV(ctx, t, j.Doc, j.Records, o)
+		if r != nil {
+			out = r.DirectResult
+			samples = r.Audio.PresentedSamples
+		}
+	} else {
+		out, e = streammedia.RenderDirectVideo(ctx, t, j.Doc, j.Records, o.DirectOptions)
+	}
+	var hash string
+	var info os.FileInfo
+	if e == nil && out != nil {
+		hash, info, e = highHash(ctx, out.Path, highRenderBytes)
+		if e == nil && (hash != out.SHA256 || info.Size() != out.Bytes) {
+			e = errors.New("Render receipt mismatch")
+		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if e != nil || out == nil || h.closing || ctx.Err() != nil || h.active != j.Project {
+		if out != nil {
+			_ = out.Cleanup()
+		}
+		j.State = "failed"
+		j.Error = "Render verification failed; previous saved project retained"
+		if ctx.Err() != nil || h.closing {
+			j.State = "cancelled"
+			j.Error = ""
+		}
+		return
+	}
+	head, e := j.Project.J.Head()
+	if e != nil || head.RevisionID != j.Revision {
+		out.Cleanup()
+		j.State = "failed"
+		j.Error = "Saved revision changed"
+		return
+	}
+	id, e := token()
+	if e != nil {
+		out.Cleanup()
+		j.State = "failed"
+		j.Error = "Download receipt unavailable"
+		return
+	}
+	v := highExportView{WorkspaceID: j.Workspace, RevisionID: j.Revision, DownloadURL: "/high/exports/" + id, SHA256: hash, Bytes: out.Bytes, Frames: out.Frames, Width: out.Width, Height: out.Height, Rate: out.Rate, PresentedSamples: samples, Audio: audio}
+	old := h.exported
+	h.exported = &highExport{token: id, result: out, info: info, view: v}
+	h.retire(old)
+	j.State = "done"
+	j.Receipt = &v
+}
+func (h *highWorkspace) serveExport(w http.ResponseWriter, r *http.Request) {
+	key := strings.TrimPrefix(r.URL.Path, "/high/exports/")
+	h.mu.Lock()
+	v := h.exported
+	if h.closing || h.active == nil || v == nil || v.retired || h.active.Meta.ID != v.view.WorkspaceID || !equal(key, v.token) {
+		h.mu.Unlock()
+		fail(w, 404, "Verified local render unavailable")
+		return
+	}
+	f, i, e := openOrdinary(v.result.Path, highRenderBytes)
+	if e != nil || !highIdentity(i, v.info) {
+		if f != nil {
+			f.Close()
+		}
+		h.mu.Unlock()
+		fail(w, 409, "Verified candidate changed")
+		return
+	}
+	v.refs++
+	h.wg.Add(1)
+	h.mu.Unlock()
+	defer h.wg.Done()
+	defer func() {
+		f.Close()
+		h.mu.Lock()
+		v.refs--
+		if v.retired && v.refs == 0 {
+			_ = v.result.Cleanup()
+		}
+		h.mu.Unlock()
+	}()
+	w.Header().Set("Content-Type", "video/mp4")
+	w.Header().Set("Content-Disposition", "attachment; filename=cut-verified.mp4")
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(2 * time.Minute))
+	http.ServeContent(w, r, "cut-verified.mp4", i.ModTime(), f)
+}

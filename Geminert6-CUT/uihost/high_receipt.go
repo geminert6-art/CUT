@@ -1,0 +1,143 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"github.com/geminert6-art/cut/streammedia"
+	"github.com/geminert6-art/cut/timeline2"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+)
+
+const highMaxAsset int64 = 8 << 30
+const highMaxProject int64 = 32 << 30
+const highReceiptFormat = "cut.high.source.2"
+
+type highReceipt struct {
+	Format string                   `json:"format"`
+	Label  string                   `json:"label"`
+	Source timeline2.Source         `json:"source"`
+	SHA256 string                   `json:"sha256"`
+	Bytes  int64                    `json:"bytes"`
+	PCM    *streammedia.PCMEvidence `json:"pcm,omitempty"`
+}
+type highRecord struct {
+	Receipt highReceipt
+	Dir     string
+	Info    os.FileInfo
+}
+type highSourceView struct {
+	AssetID   string `json:"assetId"`
+	Label     string `json:"label"`
+	Kind      string `json:"kind"`
+	SHA256    string `json:"sha256,omitempty"`
+	Bytes     int64  `json:"bytes,omitempty"`
+	Available bool   `json:"available"`
+}
+
+func highIdentity(a, b os.FileInfo) bool {
+	return a != nil && b != nil && a.Mode().IsRegular() && b.Mode().IsRegular() && os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+func highHash(ctx context.Context, path string, max int64) (string, os.FileInfo, error) {
+	if ctx == nil {
+		return "", nil, errors.New("context required")
+	}
+	f, i, e := openOrdinary(path, max)
+	if e != nil {
+		return "", nil, e
+	}
+	defer f.Close()
+	if i.Size() < 1 {
+		return "", nil, errors.New("empty original")
+	}
+	h := sha256.New()
+	buf := make([]byte, 1<<20)
+	var n int64
+	for {
+		if e = ctx.Err(); e != nil {
+			return "", nil, e
+		}
+		k, x := f.Read(buf)
+		if k > 0 {
+			n += int64(k)
+			if n > i.Size() {
+				return "", nil, errors.New("file grew")
+			}
+			h.Write(buf[:k])
+		}
+		if x == io.EOF {
+			break
+		}
+		if x != nil {
+			return "", nil, x
+		}
+	}
+	after, e := f.Stat()
+	at, x := os.Lstat(path)
+	if e != nil || x != nil || n != i.Size() || !highIdentity(i, after) || !highIdentity(i, at) {
+		return "", nil, errors.New("file changed")
+	}
+	return hex.EncodeToString(h.Sum(nil)), i, nil
+}
+func (a *highRecord) available(s timeline2.Source) bool {
+	if a == nil || !reflect.DeepEqual(s, a.Receipt.Source) {
+		return false
+	}
+	i, e := os.Lstat(filepath.Join(a.Dir, "original.mp4"))
+	return e == nil && highIdentity(a.Info, i)
+}
+func loadHighRecord(ctx context.Context, dir string, src timeline2.Source) (*highRecord, error) {
+	if !assetID.MatchString(src.AssetID) || ordinaryDir(dir) != nil {
+		return nil, errors.New("Invalid asset directory")
+	}
+	b, e := readFileBounded(filepath.Join(dir, "receipt.json"), maxReceipt)
+	if e != nil {
+		return nil, e
+	}
+	var r highReceipt
+	if e = strictStruct(b, &r); e != nil {
+		return nil, e
+	}
+	raw, e := json.Marshal(r)
+	if e != nil || !bytes.Equal(raw, b) || r.Format != highReceiptFormat || label(r.Label) != r.Label || r.Bytes < 1 || r.Bytes > highMaxAsset || !hexDigest.MatchString(r.SHA256) || !reflect.DeepEqual(src, r.Source) {
+		return nil, errors.New("asset receipt mismatch")
+	}
+	if src.Audio != nil {
+		if src.Video != nil || r.PCM == nil || r.PCM.Samples != src.Audio.DurationSamples || r.PCM.Bytes != r.PCM.Samples*4 || !hexDigest.MatchString(r.PCM.SHA256) {
+			return nil, errors.New("PCM receipt mismatch")
+		}
+	} else if r.PCM != nil {
+		return nil, errors.New("unexpected PCM receipt")
+	}
+	sha, i, e := highHash(ctx, filepath.Join(dir, "original.mp4"), highMaxAsset)
+	if e != nil || sha != r.SHA256 || i.Size() != r.Bytes {
+		return nil, errors.New("original receipt differs")
+	}
+	return &highRecord{r, dir, i}, nil
+}
+func (p *highProject) views(d timeline2.Document) []highSourceView {
+	out := []highSourceView{}
+	for _, s := range d.Sources {
+		kind := "video"
+		if s.Video == nil {
+			kind = "audio"
+		}
+		v := highSourceView{AssetID: s.AssetID, Kind: kind, Label: "Original unavailable"}
+		if a := p.Records[s.AssetID]; a != nil {
+			v.Label = a.Receipt.Label
+			if a.available(s) {
+				v.Available = true
+				v.SHA256 = a.Receipt.SHA256
+				v.Bytes = a.Receipt.Bytes
+			}
+		}
+		out = append(out, v)
+	}
+	return out
+}
