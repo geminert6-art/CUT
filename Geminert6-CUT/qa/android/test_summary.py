@@ -107,7 +107,7 @@ elif a[:4]==["shell","am","instrument","-w"]:
 else:raise SystemExit(19)
 """)
    fake.chmod(0o700)
-   env={**os.environ,"CUT_QA_ADB":str(fake),"CUT_QA_SERIAL":"emulator-5584","CUT_QA_APP":str(app),"CUT_QA_TEST":str(test),
+   env={**os.environ,"CUT_QA_MODE":"r0","CUT_QA_ADB":str(fake),"CUT_QA_SERIAL":"emulator-5584","CUT_QA_APP":str(app),"CUT_QA_TEST":str(test),
         "CUT_QA_APP_SHA256":hashlib.sha256(app.read_bytes()).hexdigest(),"CUT_QA_TEST_SHA256":hashlib.sha256(test.read_bytes()).hexdigest(),
         "SYNTHETIC_SUCCESS_MARKERS":"\n".join("PASS "+marker for marker in REQUIRED)+"\nINSTRUMENTATION_CODE: -1\n"}
    for mode,phase,category in (("install-fail","install-app","install-abi"),("registration-fail","runner-registration","framework-runner-not-found"),("framework-fail","native-result","framework-runner-not-found"),("success",None,"none")):

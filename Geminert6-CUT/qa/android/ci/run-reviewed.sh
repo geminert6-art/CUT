@@ -146,7 +146,19 @@ for module in "$CUT/platform/android/bridge" "$CUT/bundle" "$SUITE"; do
 done
 private_step 'MediaContract/Go bridge host tests' "$W/host-tests.log" bash "$CUT/platform/android/tests/run-host.sh"
 if [[ "$MODE" == high-profile ]];then
-  private_step 'High-profile evidence parser unit tests' "$W/high-parser.log" python3 "$CUT/qa/android/test_high_profile.py"
+  # The archived build tree deliberately has no .github directory. Read
+  # only these two exact reviewed workflow blobs from the checked commit
+  # into a separate private folder; the static test must still compare
+  # the actual workflow to its reviewed template and check owner guards.
+  WORKFLOW_REVIEW="$W/reviewed-workflows"
+  mkdir -p "$WORKFLOW_REVIEW/.github/workflows"
+  for workflow in android-native-qualification.yml android-high-profile-qualification.yml;do
+    if ! git show "$GITHUB_SHA:.github/workflows/$workflow" > "$WORKFLOW_REVIEW/.github/workflows/$workflow" 2>/dev/null;then
+      fail 'Exact reviewed Android workflow source unavailable.'
+    fi
+    [[ -s "$WORKFLOW_REVIEW/.github/workflows/$workflow" ]] || fail 'Reviewed Android workflow source empty.'
+  done
+  private_step 'High-profile evidence parser unit tests' "$W/high-parser.log" env CUT_QA_WORKFLOW_SOURCE_ROOT="$WORKFLOW_REVIEW" python3 "$CUT/qa/android/test_high_profile.py"
   private_step 'High-profile host-only clock and buffer checks' "$W/high-host.log" bash "$CUT/platform/android/tests/run-high-profile-host.sh"
 fi
 export CUT_ANDROID_WITH_TESTS=1 CUT_ANDROID_OUT="$W/build" CUT_ANDROID_TARGETS=android/arm64,android/amd64

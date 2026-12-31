@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Pure host-only high-profile evidence contract. No Android or remote execution."""
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -133,10 +134,17 @@ class Parser(unittest.TestCase):
             self.assertFalse(cleaned["qualification"]["720p30Qualified"]);self.assertFalse(cleaned["qualification"]["2160p240Qualified"])
     def test_workflow_keeps_original_default_and_owner_scope(self):
         qa=pathlib.Path(__file__).resolve().parent
-        root=qa.parents[2]
-        existing=(root/".github/workflows/android-native-qualification.yml").read_text()
-        template=(qa/"ci/android-emulator-workflow.reviewed.yml").read_text()
-        optional=(root/".github/workflows/android-high-profile-qualification.yml").read_text()
+        # The actual hosted harness archives only the two reviewed source
+        # trees. It supplies exact workflow bytes separately from its pinned
+        # commit so this static assertion is never silently skipped.
+        requested=os.environ.get("CUT_QA_WORKFLOW_SOURCE_ROOT")
+        root=pathlib.Path(requested) if requested is not None else qa.parents[2]
+        self.assertTrue(root.is_absolute())
+        self.assertEqual(root,root.resolve())
+        paths=[root/".github/workflows/android-native-qualification.yml",qa/"ci/android-emulator-workflow.reviewed.yml",
+               root/".github/workflows/android-high-profile-qualification.yml"]
+        for path in paths:self.assertTrue(path.is_file() and not path.is_symlink())
+        existing,template,optional=[path.read_text() for path in paths]
         self.assertEqual(existing,template)
         self.assertIn("qualification_mode:",existing);self.assertIn("default: r0",existing)
         self.assertIn("- high-profile",existing);self.assertIn("inputs.qualification_mode",existing)
@@ -149,6 +157,52 @@ class Parser(unittest.TestCase):
             self.assertIn("contents: read",workflow)
             self.assertIn("persist-credentials: false",workflow)
             self.assertNotIn("  push:",workflow);self.assertNotIn("  pull_request:",workflow)
+    def test_high_mode_emulator_wrapper_requires_actual_profile_results(self):
+        # Only a synthetic adb executable: this checks exact wrapper routing,
+        # result/identity evidence and fail-closed semantics, not Android.
+        import hashlib
+        import subprocess
+        gate=pathlib.Path(__file__).resolve().with_name("run-emulator-gate.sh")
+        with tempfile.TemporaryDirectory() as d:
+            root=pathlib.Path(d)
+            app=root/"fake-app.apk";test=root/"fake-test.apk"
+            app.write_bytes(b"synthetic app");test.write_bytes(b"synthetic test")
+            fake=root/"fake-adb"
+            fake.write_text(r"""#!/usr/bin/env python3
+import os,sys
+a=sys.argv[1:]
+assert a[:2]==["-s","emulator-5584"];a=a[2:]
+if a==["get-state"]:print("device")
+elif a[:2]==["shell","getprop"]:print({"ro.kernel.qemu":"1","sys.boot_completed":"1","ro.build.version.sdk":"34"}[a[2]])
+elif a[:3]==["shell","pm","path"]:sys.exit(1)
+elif a[0]=="install":print("Success")
+elif a[:4]==["shell","pm","list","instrumentation"]:
+ print("instrumentation:org.geminert6.cut.qualification/org.geminert6.cut.NativeQualification (target=org.geminert6.cut)")
+ print("instrumentation:org.geminert6.cut.qualification/org.geminert6.cut.HighProfileNativeQualification (target=org.geminert6.cut)")
+elif a[:4]==["shell","am","instrument","-w"]:
+ assert a[4:]==["-r","--no-test-api-access","org.geminert6.cut.qualification/org.geminert6.cut.HighProfileNativeQualification"]
+ print(os.environ["SYNTHETIC_HIGH_MARKERS"])
+else:raise SystemExit(19)
+""")
+            fake.chmod(0o700)
+            app_sha=hashlib.sha256(app.read_bytes()).hexdigest()
+            test_sha=hashlib.sha256(test.read_bytes()).hexdigest()
+            env={**os.environ,"CUT_QA_MODE":"high-profile","CUT_QA_ADB":str(fake),"CUT_QA_SERIAL":"emulator-5584",
+                "CUT_QA_APP":str(app),"CUT_QA_TEST":str(test),"CUT_QA_APP_SHA256":app_sha,"CUT_QA_TEST_SHA256":test_sha}
+            for label,markers,expected in (("pass",raw(),True),("unsupported",raw("passed","unsupported"),False),
+                                           ("missing",raw("passed","not-run"),False)):
+                report=root/label
+                run=subprocess.run(["bash",str(gate)],env={**env,"CUT_QA_REPORT":str(report),"SYNTHETIC_HIGH_MARKERS":markers},
+                                   cwd=root,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=20)
+                self.assertEqual(run.returncode==0,expected,run.stdout+run.stderr)
+                trace=(report/"steps.tsv").read_text()
+                self.assertTrue(trace.endswith("record-identity\tpassed\n" if expected else "native-result\tfailed\n"),trace)
+                identity=json.loads((report/"identity.json").read_text())
+                self.assertEqual(identity["mode"],"high-profile");self.assertTrue(identity["postApkShaVerified"])
+                self.assertEqual(identity["appSha256"],app_sha);self.assertEqual(identity["testSha256"],test_sha)
+                result=json.loads((report/"qualification.json").read_text())
+                self.assertEqual(result["passed"],expected)
+                self.assertEqual(result["cases"]["2160p240"]["result"],("passed" if expected else ("unsupported" if label=="unsupported" else "not-run")))
     def test_exact_two_runners_same_target(self):
         def entry(name,target="org.geminert6.cut"):
             return '      E: instrumentation (line=4)\n        A: http://schemas.android.com/apk/res/android:name(0x01010003)="'+name+'"\n        A: http://schemas.android.com/apk/res/android:targetPackage(0x01010021)="'+target+'"\n'
