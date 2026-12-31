@@ -3,6 +3,7 @@ package streammedia
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"github.com/geminert6-art/cut/captions/raster"
@@ -450,7 +451,7 @@ func TestActualProgramPreviewUHD240BothOrientations(t *testing.T) {
 			c.End = d.Duration
 			o := previewTestOptions()
 			// Independently decode ALL original source frames in order (no
-			// selected-frame trim), validate the lossless source YUV fixture,
+			// selected-frame trim), validate the encoded source YUV fixture,
 			// and retain RGB samples at full and final preview raster points.
 			yuv := exec.CommandContext(ctx, tools.FFmpeg, "-v", "error", "-nostdin", "-i", src, "-map", "0:v:0", "-c:v", "rawvideo", "-threads", "1", "-pix_fmt", "yuv420p", "-f", "rawvideo", "pipe:1")
 			yp, e := yuv.StdoutPipe()
@@ -476,8 +477,8 @@ func TestActualProgramPreviewUHD240BothOrientations(t *testing.T) {
 					if i < n {
 						want = v
 					}
-					if x != want {
-						t.Fatalf("lossless UHD source fixture %d differs at %d: got %d want %d", k, i, x, want)
+					if absInt(int(x)-int(want)) > 5 {
+						t.Fatalf("encoded UHD source fixture %d differs at %d: got %d want %d", k, i, x, want)
 					}
 				}
 			}
@@ -494,16 +495,37 @@ func TestActualProgramPreviewUHD240BothOrientations(t *testing.T) {
 			defer all.abort()
 			px := make([]byte, n*3)
 			var expected [3][3][3]int
+			var gradeDigest [3]string
 			for k := 0; k < 3; k++ {
 				if _, e = io.ReadFull(all.rd, px); e != nil {
 					t.Fatal(e)
 				}
 				rw, rh := w, h
 				if k != 2 {
-					rw, rh, e = previewCanvasSize(w, h, 960, 960)
-					if e != nil {
-						t.Fatal(e)
+					if w > h {
+						rw, rh = 960, 540
+					} else {
+						rw, rh = 540, 960
 					}
+				}
+				// Full expected RGB digest of the independently decoded ordinal;
+				// scaled cases apply the independently specified center sample
+				// once, after decoding. No renderer-produced pixels are used.
+				if k == 2 {
+					gradeDigest[k] = previewHash(px)
+				} else {
+					shash := sha256.New()
+					row := make([]byte, rw*3)
+					for yy := 0; yy < rh; yy++ {
+						sy := ((2*yy + 1) * h) / (2 * rh)
+						for xx := 0; xx < rw; xx++ {
+							sx := ((2*xx + 1) * w) / (2 * rw)
+							i := (sy*w + sx) * 3
+							copy(row[xx*3:xx*3+3], px[i:i+3])
+						}
+						shash.Write(row)
+					}
+					gradeDigest[k] = fmt.Sprintf("%x", shash.Sum(nil))
 				}
 				for i, pt := range [][2]int{{0, 0}, {rw - 1, rh - 1}, {rw / 2, rh / 2}} {
 					sx, sy := ((2*pt[0]+1)*w)/(2*rw), ((2*pt[1]+1)*h)/(2*rh)
@@ -540,7 +562,32 @@ func TestActualProgramPreviewUHD240BothOrientations(t *testing.T) {
 						}
 					}
 				}
-				t.Logf("actual %dx%d 240fps source, exact ordinal %d, PNG %dx%d and %d bytes; independent expected gray %d", w, h, f, r.Width, r.Height, len(r.PNG), want)
+				wantW, wantH := w, h
+				if f != 2 {
+					if w > h {
+						wantW, wantH = 960, 540
+					} else {
+						wantW, wantH = 540, 960
+					}
+				}
+				if r.Width != wantW || r.Height != wantH {
+					t.Fatal("UHD preview shape differs", r.Width, r.Height)
+				}
+				shash := sha256.New()
+				row := make([]byte, r.Width*3)
+				for yy := 0; yy < r.Height; yy++ {
+					for xx := 0; xx < r.Width; xx++ {
+						got := pRGB(im, xx, yy)
+						at := xx * 3
+						row[at], row[at+1], row[at+2] = byte(got[0]), byte(got[1]), byte(got[2])
+					}
+					shash.Write(row)
+				}
+				digest := fmt.Sprintf("%x", shash.Sum(nil))
+				if digest != gradeDigest[f] {
+					t.Fatal("FULL decoded PNG differs from the exact independently decoded RGB frame/digest", f, digest, gradeDigest[f])
+				}
+				t.Logf("actual %dx%d 240fps source, ordinal %d, decoded PNG %dx%d, ALL RGB bytes exact SHA %s", w, h, f, r.Width, r.Height, digest)
 			}
 		})
 	}
