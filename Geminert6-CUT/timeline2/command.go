@@ -1,0 +1,123 @@
+package timeline2
+
+import (
+	"bytes"
+	"encoding/json"
+	"strings"
+)
+
+const MaxCommand = 128 << 10
+
+type Command struct {
+	Op       string  `json:"op"`
+	TrackID  string  `json:"trackId,omitempty"`
+	ClipID   string  `json:"clipId,omitempty"`
+	NewID    string  `json:"newId,omitempty"`
+	Kind     string  `json:"kind,omitempty"`
+	Name     string  `json:"name,omitempty"`
+	Enabled  *bool   `json:"enabled,omitempty"`
+	Locked   *bool   `json:"locked,omitempty"`
+	Duration *Time   `json:"duration,omitempty"`
+	Output   *Output `json:"output,omitempty"`
+	Source   *Source `json:"source,omitempty"`
+	Clip     *Clip   `json:"clip,omitempty"`
+	At       *Time   `json:"at,omitempty"`
+	Start    *Time   `json:"start,omitempty"`
+	End      *Time   `json:"end,omitempty"`
+	Speed    *Time   `json:"speed,omitempty"`
+}
+
+var commandFields = map[string]string{"set-duration": "duration", "set-output": "output", "add-source": "source", "add-track": "trackId kind name", "track-enabled": "trackId enabled", "track-locked": "trackId locked", "rename-track": "trackId name", "insert-clip": "trackId clip", "remove-clip": "clipId", "move-clip": "clipId trackId at", "trim-clip": "clipId start end", "set-speed": "clipId speed", "clip-enabled": "clipId enabled", "split-clip": "clipId newId at"}
+
+func (c Command) Bytes() ([]byte, error) {
+	raw, e := json.Marshal(c)
+	if e != nil || len(raw) > MaxCommand {
+		return nil, bad("command bound")
+	}
+	o, e := parseObject(raw)
+	if e != nil {
+		return nil, e
+	}
+	fields, ok := commandFields[c.Op]
+	if !ok {
+		return nil, bad("unknown command")
+	}
+	ks := strings.Fields(fields)
+	if len(o) != 1+len(ks) {
+		return nil, bad("command fields")
+	}
+	for _, k := range ks {
+		if v, ok := o[k]; !ok || v == nil {
+			return nil, bad("missing command member")
+		}
+	}
+	for _, id := range []string{c.TrackID, c.ClipID, c.NewID} {
+		if id != "" && !uuid.MatchString(id) {
+			return nil, bad("command identity")
+		}
+	}
+	if c.Name != "" && !validLabel(c.Name) {
+		return nil, bad("command label")
+	}
+	return canonical(o)
+}
+func ParseCommand(b []byte) (Command, error) {
+	var c Command
+	if len(b) > MaxCommand {
+		return c, bad("command bound")
+	}
+	o, e := parseObject(b)
+	if e != nil {
+		return c, e
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if e = dec.Decode(&c); e != nil {
+		return Command{}, e
+	}
+	actual, e := c.Bytes()
+	if e != nil {
+		return Command{}, e
+	}
+	input, e := canonical(o)
+	if e != nil || !bytes.Equal(actual, input) {
+		return Command{}, bad("noncanonical command members")
+	}
+	return c, nil
+}
+func (c Command) edit() (Edit, error) {
+	if _, e := c.Bytes(); e != nil {
+		return nil, e
+	}
+	switch c.Op {
+	case "set-duration":
+		return SetDuration(*c.Duration), nil
+	case "set-output":
+		return SetOutput(*c.Output), nil
+	case "add-source":
+		return AddSource(*c.Source), nil
+	case "add-track":
+		return AddTrack(c.TrackID, c.Kind, c.Name), nil
+	case "track-enabled":
+		return TrackEnabled(c.TrackID, *c.Enabled), nil
+	case "track-locked":
+		return TrackLocked(c.TrackID, *c.Locked), nil
+	case "rename-track":
+		return RenameTrack(c.TrackID, c.Name), nil
+	case "insert-clip":
+		return InsertClip(c.TrackID, *c.Clip), nil
+	case "remove-clip":
+		return RemoveClip(c.ClipID), nil
+	case "move-clip":
+		return MoveClip(c.ClipID, c.TrackID, *c.At), nil
+	case "trim-clip":
+		return TrimClip(c.ClipID, *c.Start, *c.End), nil
+	case "set-speed":
+		return SetSpeed(c.ClipID, *c.Speed), nil
+	case "clip-enabled":
+		return SetClipEnabled(c.ClipID, *c.Enabled), nil
+	case "split-clip":
+		return SplitClip(c.ClipID, c.NewID, *c.At), nil
+	}
+	return nil, bad("unknown command")
+}
