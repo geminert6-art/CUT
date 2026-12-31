@@ -20,7 +20,11 @@ func DiscoverDirectPCM(ctx context.Context, t DirectTools, asset DirectAsset, ma
 		return a, z, audioFail("original receipt differs")
 	}
 	args := []string{"-v", "error", "-show_entries", "stream=index,codec_type,codec_name,sample_rate,channels,time_base,start_pts,duration_ts", "-of", "json"}
-	args = append(args, localMOVArgs(asset.Path, false)...)
+	input, wav, e := pcmInput(asset.Path, false)
+	if e != nil {
+		return a, z, e
+	}
+	args = append(args, input...)
 	out := limitedCapture{limit: 64 << 10}
 	if e = directRun(ctx, t.FFprobe, &out, args); e != nil {
 		return a, z, e
@@ -41,7 +45,7 @@ func DiscoverDirectPCM(ctx context.Context, t DirectTools, asset DirectAsset, ma
 		return a, z, audioFail("one PCM-only stream required")
 	}
 	s := d.Streams[0]
-	if s.Index == nil || *s.Index != 0 || s.Type != "audio" || s.Codec != "pcm_s16le" || s.Rate != "48000" || s.Channels != 2 || s.Clock != "1/48000" || s.Start == nil || *s.Start != 0 || s.Duration == nil || *s.Duration < 1 || *s.Duration > maxSamples {
+	if s.Index == nil || *s.Index != 0 || s.Type != "audio" || s.Codec != "pcm_s16le" || s.Rate != "48000" || s.Channels != 2 || s.Clock != "1/48000" || (!wav && s.Start == nil) || (s.Start != nil && *s.Start != 0) || s.Duration == nil || *s.Duration < 1 || *s.Duration > maxSamples {
 		return a, z, audioFail("PCM source profile differs")
 	}
 	a = timeline2.Audio{Stream: 0, Codec: "pcm_s16le", Channels: 2, SampleRate: 48000, StartOffset: timeline2.Time{Numerator: 0, Denominator: 1}, DurationSamples: *s.Duration}

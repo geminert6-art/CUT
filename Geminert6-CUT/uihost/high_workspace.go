@@ -268,44 +268,46 @@ func (h *highWorkspace) current() (highState, error) {
 	caps["edit"] = !h.highBusy()
 	caps["render"] = false
 	if !h.highBusy() && p.Frames > 0 && p.FrameRate.Denominator == 1 && streammedia.QualifiedDirectRate(p.FrameRate.Numerator) && p.Frames <= p.FrameRate.Numerator*300 && h.tools.FFmpeg != "" && h.tools.FFprobe != "" {
-		if _, x := d.DirectCutPlan(); x == nil {
-			ready := true
-			for _, src := range d.Sources {
-				if !h.active.Records[src.AssetID].available(src) {
-					ready = false
-				}
+		ready := true
+		for _, src := range d.Sources {
+			if !h.active.Records[src.AssetID].available(src) {
+				ready = false
 			}
-			if hasAudioClips(d) {
-				_, x = streammedia.AdmitDirectAV(d, h.renderOpts(h.active, d))
-				ready = ready && x == nil
-			} else {
-				ready = ready && len(d.Tracks) == 1
-			}
-			if ready {
-				captionWhy = h.active.captionRenderReason(cs, p)
-			}
-			caps["render"] = ready && captionWhy == ""
-			if caps["render"] {
-				renderProfile = "direct"
-			}
-			caps["captionBurnIn"] = caps["render"] && cs.Cues > 0
 		}
-	}
-	if !caps["render"] && !h.highBusy() && cs.Cues == 0 && !hasAudioClips(d) && h.tools.FFmpeg != "" && h.tools.FFprobe != "" {
-		if _, x := streammedia.AdmitCompositeVideo(d, h.compositeOpts(h.active, d)); x == nil {
-			ready := true
-			for _, src := range d.Sources {
-				if !h.active.Records[src.AssetID].available(src) {
-					ready = false
+		if ready {
+			pin, x := h.captureCaptions()
+			if x == nil {
+				styled, _, x := highStyledSpec(pin, p)
+				if x != nil {
+					captionWhy = x.Error()
+				} else {
+					composite := needsComposite(d)
+					if hasAudioClips(d) {
+						av := h.renderOpts(h.active, d)
+						av.StyledCaptions = styled
+						if composite {
+							av.DirectOptions = h.compositeOpts(h.active, d, styled)
+						}
+						_, x = streammedia.AdmitDirectAV(d, av)
+					} else if composite {
+						_, x = streammedia.AdmitCompositeVideo(d, h.compositeOpts(h.active, d, styled))
+					} else {
+						_, x = d.DirectVisualCutPlan()
+					}
+					if x == nil {
+						caps["render"] = true
+						renderProfile = "direct"
+						if composite {
+							renderProfile = "static-composite"
+						}
+						caps["captionBurnIn"] = cs.Cues > 0
+					}
 				}
-			}
-			if ready {
-				caps["render"] = true
-				renderProfile = "static-composite"
 			}
 		}
 	}
 	caps["staticVideoEditing"] = !h.highBusy()
+	caps["audioMixEditing"] = !h.highBusy()
 	caps["import"] = !h.highBusy() && h.tools.FFmpeg != "" && h.tools.FFprobe != ""
 	caps["newProject"] = !h.highBusy()
 	caps["openProject"] = !h.highBusy()

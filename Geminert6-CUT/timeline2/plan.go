@@ -48,6 +48,9 @@ type AudioInterval struct {
 	OutputEndSample   int64  `json:"outputEndSample"`
 	Muted             bool   `json:"muted"`
 	GainMilliDB       int    `json:"gainMilliDb"`
+	PanPermille       int    `json:"panPermille,omitempty"`
+	FadeInSamples     int64  `json:"fadeInSamples,omitempty"`
+	FadeOutSamples    int64  `json:"fadeOutSamples,omitempty"`
 }
 type Plan struct {
 	FrameRate   Time             `json:"frameRate"`
@@ -181,7 +184,7 @@ func (d Document) Plan() (Plan, error) {
 					p.Visuals = append(p.Visuals, VisualInterval{TrackID: t.ID, TrackOrder: order, ClipID: c.ID, AssetID: c.AssetID, VideoStream: src.Video.Stream, SourceStart: c.Start, SourceEnd: c.End, SourceFirstFrame: start, SourceEndFrame: endf, OutputFirstFrame: lo, OutputEndFrame: hi, Speed: c.Speed, Rotation: src.Video.Rotation, Edit: c.Video.planEdit()})
 				}
 			} else {
-				if src.Audio == nil || c.Video != nil || c.Audio == nil || c.Speed != one || c.Audio.RateMode != "none" || !gain(c.Audio.GainMilliDB) || c.Audio.PanPermille != 0 || c.Audio.FadeIn != zero || c.Audio.FadeOut != zero || !sampleGrid(c.At) || !sampleGrid(c.Start) || !sampleGrid(c.End) {
+				if src.Audio == nil || c.Video != nil || c.Audio == nil || c.Speed != one || !sampleGrid(c.At) || !sampleGrid(c.Start) || !sampleGrid(c.End) {
 					return Plan{}, bad("unsupported audio effect/speed or off-grid placement")
 				}
 				x, e := sample(c.Start)
@@ -189,6 +192,10 @@ func (d Document) Plan() (Plan, error) {
 					return Plan{}, e
 				}
 				y, e := sample(c.End)
+				if e != nil {
+					return Plan{}, e
+				}
+				fadeIn, fadeOut, e := c.Audio.sampleFades(y - x)
 				if e != nil {
 					return Plan{}, e
 				}
@@ -207,7 +214,7 @@ func (d Document) Plan() (Plan, error) {
 					return Plan{}, bad("audio extends beyond snapped project duration")
 				}
 				if on {
-					p.Audio = append(p.Audio, AudioInterval{TrackID: t.ID, TrackOrder: order, ClipID: c.ID, AssetID: c.AssetID, Stream: src.Audio.Stream, SourceStartSample: x, SourceEndSample: y, OutputStartSample: q.OutputFirstSample, OutputEndSample: q.OutputEndSample, Muted: c.Audio.Muted, GainMilliDB: c.Audio.GainMilliDB})
+					p.Audio = append(p.Audio, AudioInterval{TrackID: t.ID, TrackOrder: order, ClipID: c.ID, AssetID: c.AssetID, Stream: src.Audio.Stream, SourceStartSample: x, SourceEndSample: y, OutputStartSample: q.OutputFirstSample, OutputEndSample: q.OutputEndSample, Muted: c.Audio.Muted, GainMilliDB: c.Audio.GainMilliDB, PanPermille: c.Audio.PanPermille, FadeInSamples: fadeIn, FadeOutSamples: fadeOut})
 				}
 			}
 			p.Placements = append(p.Placements, q)
@@ -292,7 +299,11 @@ func (p Plan) VisitVisualChunks(ctx context.Context, chunk int64, visit func(Vis
 	}
 	return nil
 }
-func (d Document) DirectCutPlan() (Plan, error) {
+
+// DirectVisualCutPlan validates the unchanged single-layer direct video
+// constraints; it does not pretend to support audio effects. Use AudioMixPlan
+// as well when rendering an A/V project through the dedicated mixer.
+func (d Document) DirectVisualCutPlan() (Plan, error) {
 	p, e := d.Plan()
 	if e != nil {
 		return p, e
@@ -316,6 +327,17 @@ func (d Document) DirectCutPlan() (Plan, error) {
 	if cursor != p.Frames {
 		return Plan{}, bad("direct adapter cannot synthesize blank output")
 	}
+	return p, nil
+}
+func (d Document) DirectCutPlan() (Plan, error) {
+	p, e := d.DirectVisualCutPlan()
+	if e != nil {
+		return p, e
+	}
+	src := map[string]Source{}
+	for _, s := range d.Sources {
+		src[s.AssetID] = s
+	}
 	audio := append([]AudioInterval{}, p.Audio...)
 	sort.Slice(audio, func(i, j int) bool { return audio[i].OutputStartSample < audio[j].OutputStartSample })
 	var until int64
@@ -323,8 +345,8 @@ func (d Document) DirectCutPlan() (Plan, error) {
 		if a.Muted {
 			continue
 		}
-		if a.OutputStartSample < until || src[a.AssetID].Audio.StartOffset != zero {
-			return Plan{}, bad("direct adapter cannot mix overlapping/nonzero-origin audio")
+		if a.OutputStartSample < until || src[a.AssetID].Audio.StartOffset != zero || a.GainMilliDB != 0 || a.PanPermille != 0 || a.FadeInSamples != 0 || a.FadeOutSamples != 0 {
+			return Plan{}, bad("legacy direct adapter cannot mix overlapping, effected or nonzero-origin audio")
 		}
 		until = a.OutputEndSample
 	}

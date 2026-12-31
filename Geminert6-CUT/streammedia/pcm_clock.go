@@ -10,7 +10,11 @@ import (
 
 func verifyPCMFrames(ctx context.Context, t DirectTools, path string, samples int64, raw bool) error {
 	a := []string{"-v", "error", "-select_streams", "a:0", "-show_frames", "-show_entries", "frame=stream_index,best_effort_timestamp,duration,nb_samples,sample_fmt,channels,channel_layout", "-of", "compact=p=1:nk=0"}
-	a = append(a, localMOVArgs(path, raw)...)
+	input, wav, e := pcmInput(path, raw)
+	if e != nil {
+		return e
+	}
+	a = append(a, input...)
 	p, e := openAVProof(ctx, t.FFprobe, a)
 	if e != nil {
 		return e
@@ -36,7 +40,7 @@ func verifyPCMFrames(ctx context.Context, t DirectTools, path string, samples in
 			m[k] = v
 		}
 		n, e := strconv.ParseInt(m["nb_samples"], 10, 64)
-		if e != nil || n < 1 || n > samples-cursor || m["stream_index"] != "0" || m["best_effort_timestamp"] != fmt.Sprint(cursor) || m["duration"] != fmt.Sprint(n) || m["sample_fmt"] != "s16" || m["channels"] != "2" || m["channel_layout"] != "stereo" {
+		if e != nil || n < 1 || n > samples-cursor || m["stream_index"] != "0" || m["best_effort_timestamp"] != fmt.Sprint(cursor) || m["duration"] != fmt.Sprint(n) || m["sample_fmt"] != "s16" || m["channels"] != "2" || (m["channel_layout"] != "stereo" && !(wav && m["channel_layout"] == "unknown")) {
 			return audioFail("selected PCM frame clock or layout differs")
 		}
 		cursor += n

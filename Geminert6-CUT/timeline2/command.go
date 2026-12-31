@@ -26,9 +26,10 @@ type Command struct {
 	End      *Time      `json:"end,omitempty"`
 	Speed    *Time      `json:"speed,omitempty"`
 	Video    *VideoEdit `json:"video,omitempty"`
+	Audio    *AudioEdit `json:"audio,omitempty"`
 }
 
-var commandFields = map[string]string{"set-duration": "duration", "set-output": "output", "add-source": "source", "add-track": "trackId kind name", "track-enabled": "trackId enabled", "track-locked": "trackId locked", "rename-track": "trackId name", "insert-clip": "trackId clip", "remove-clip": "clipId", "move-clip": "clipId trackId at", "trim-clip": "clipId start end", "set-speed": "clipId speed", "set-video": "clipId video", "clip-enabled": "clipId enabled", "split-clip": "clipId newId at"}
+var commandFields = map[string]string{"set-duration": "duration", "set-output": "output", "add-source": "source", "add-track": "trackId kind name", "track-enabled": "trackId enabled", "track-locked": "trackId locked", "rename-track": "trackId name", "insert-clip": "trackId clip", "remove-clip": "clipId", "move-clip": "clipId trackId at", "trim-clip": "clipId start end", "set-speed": "clipId speed", "set-video": "clipId video", "set-audio": "clipId audio", "clip-enabled": "clipId enabled", "split-clip": "clipId newId at"}
 
 func (c Command) Bytes() ([]byte, error) {
 	raw, e := json.Marshal(c)
@@ -67,6 +68,16 @@ func (c Command) Bytes() ([]byte, error) {
 	}
 	if c.Clip != nil && c.Clip.Video != nil {
 		if e := c.Clip.Video.validateStatic(); e != nil {
+			return nil, e
+		}
+	}
+	if c.Audio != nil {
+		if e := c.Audio.validateEffects(); e != nil {
+			return nil, e
+		}
+	}
+	if c.Clip != nil && c.Clip.Audio != nil {
+		if e := c.Clip.Audio.validateEffects(); e != nil {
 			return nil, e
 		}
 	}
@@ -123,6 +134,8 @@ func (c Command) edit() (Edit, error) {
 		return MoveClip(c.ClipID, c.TrackID, *c.At), nil
 	case "trim-clip":
 		return TrimClip(c.ClipID, *c.Start, *c.End), nil
+	case "set-audio":
+		return SetAudio(c.ClipID, *c.Audio), nil
 	case "set-video":
 		return SetVideo(c.ClipID, *c.Video), nil
 	case "set-speed":

@@ -37,7 +37,7 @@ func proxyName(kind string) string {
 	return "proxy.mp4"
 }
 func (a *highRecord) proxyValid(p highProxyReceipt) bool {
-	if a == nil || p.Format != highProxyVersion || p.Evidence.Bytes > highMaxProxy || !p.Evidence.ValidFor(a.Receipt.Source, a.Receipt.SHA256) {
+	if a == nil || p.Format != highProxyVersion || p.Evidence.Bytes > highMaxProxy || !p.Evidence.ValidFor(a.Receipt.Source, a.renderAsset().SHA256) {
 		return false
 	}
 	if p.Evidence.Kind == "audio" {
@@ -75,7 +75,7 @@ func (a *highRecord) proxyView(src timeline2.Source) *highProxyView {
 	}
 	return &highProxyView{p, "/high/media/" + src.AssetID}
 }
-func (h *highWorkspace) prepareProxy(j *highImport, src timeline2.Source, pcm *streammedia.PCMEvidence, sha string) ([]string, error) {
+func (h *highWorkspace) prepareProxy(j *highImport, src timeline2.Source, pcm *streammedia.PCMEvidence, sha string, norm *highNormalized) ([]string, error) {
 	if j.Ctx.Err() != nil {
 		return nil, nil
 	}
@@ -97,7 +97,11 @@ func (h *highWorkspace) prepareProxy(j *highImport, src timeline2.Source, pcm *s
 	defer cancel()
 	name := proxyName(kind)
 	path := filepath.Join(j.Stage, name)
-	ev, e := streammedia.BuildSourceProxy(ctx, streammedia.DirectTools{FFmpeg: h.tools.FFmpeg, FFprobe: h.tools.FFprobe}, streammedia.DirectAsset{Path: filepath.Join(j.Stage, "original.mp4"), SHA256: sha, Bytes: j.Total}, src, path, opts)
+	asset := streammedia.DirectAsset{Path: filepath.Join(j.Stage, "original.mp4"), SHA256: sha, Bytes: j.Total}
+	if norm != nil {
+		asset = streammedia.DirectAsset{Path: filepath.Join(j.Stage, "normalized.wav"), SHA256: norm.SHA256, Bytes: norm.Bytes}
+	}
+	ev, e := streammedia.BuildSourceProxy(ctx, streammedia.DirectTools{FFmpeg: h.tools.FFmpeg, FFprobe: h.tools.FFprobe}, asset, src, path, opts)
 	if e != nil {
 		return nil, nil
 	}

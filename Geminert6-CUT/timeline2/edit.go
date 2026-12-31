@@ -220,6 +220,9 @@ func SplitClip(id, newID string, at Time) Edit {
 			return e
 		}
 		c := d.Tracks[i].Clips[j]
+		if c.Audio != nil && (c.Audio.FadeIn != zero || c.Audio.FadeOut != zero) {
+			return bad("split with clip-relative fades is not qualified; adjust fades first")
+		}
 		end, e := c.destEnd()
 		if e != nil || !bounded(at) || at.Cmp(c.At) <= 0 || at.Cmp(end) >= 0 {
 			return bad("split outside clip")

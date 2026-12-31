@@ -54,6 +54,58 @@ final class HighProfileVideoRenderer {
         return byteLimit + frames * HighProfilePlanes.SIGNATURE_BYTES + SAFETY_BYTES;
     }
 
+    /** Metadata is a proposed profile only; never call it device qualification. */
+    static final class ProposedSource {
+        final int width, height;
+        final HighProfileClock.Rate rate;
+        final long frames;
+        ProposedSource(int width, int height, HighProfileClock.Rate rate, long frames) {
+            this.width=width; this.height=height; this.rate=rate; this.frames=frames;
+        }
+    }
+
+    static ProposedSource inspectAuthorized(Context context, File source, AtomicBoolean stop) throws Exception {
+        check(stop);
+        if (Build.VERSION.SDK_INT < 29 || context == null) throw bad("unsupported platform");
+        File root=context.getNoBackupFilesDir().getCanonicalFile();
+        try (OwnedFd file=OwnedFd.open(root,source,false)) {
+            MediaExtractor ex=open(file);
+            try {
+                if (ex.getTrackCount()!=1 || ex.getDrmInitData()!=null) throw bad("one unencrypted video track required; audio is never discarded");
+                MediaFormat f=ex.getTrackFormat(0);
+                int w=f.getInteger(MediaFormat.KEY_WIDTH), h=f.getInteger(MediaFormat.KEY_HEIGHT);
+                if (!f.containsKey(MediaFormat.KEY_FRAME_RATE)) throw bad("missing declared integer rate");
+                double nominal=f.getNumber(MediaFormat.KEY_FRAME_RATE).doubleValue();
+                if (!(nominal==30 || nominal==60 || nominal==120 || nominal==240)) throw bad("unqualified frame rate");
+                HighProfileClock.Rate rate=new HighProfileClock.Rate((long)nominal,1);
+                HighProfileCodecs.requireVideoOnlyTrack(new MediaFormat[]{f},w,h,rate);
+                if (!f.containsKey(MediaFormat.KEY_DURATION)) throw bad("missing declared duration");
+                long frames=rate.ordinal(f.getLong(MediaFormat.KEY_DURATION));
+                if (frames<1) throw bad("empty source");
+                track(ex,w,h,rate,frames);
+                file.unchanged(); check(stop);
+                return new ProposedSource(w,h,rate,frames);
+            } finally { ex.release(); }
+        }
+    }
+
+    /** Actual complete app-private source decode, including every sample and
+     * decoded plane/timestamp. Failure means the source is not admitted. */
+    static void proveAuthorizedSource(Context context, File source, ProposedSource p,
+                                      String decoderName, AtomicBoolean stop) throws Exception {
+        if (p==null) throw bad("missing proposed source");
+        validateRange(p.rate,p.frames,0,p.frames,1);
+        File root=context.getNoBackupFilesDir().getCanonicalFile();
+        choose(p.width,p.height,p.rate,false,0,decoderName);
+        Budget b=new Budget(context,stop,root,1,1);
+        b.guard(true);
+        try (OwnedFd file=OwnedFd.open(root,source,false)) {
+            decode(file,p.width,p.height,p.rate,p.frames,decoderName,b,(ordinal,image)->{});
+            file.unchanged();
+        }
+        b.guard(true);
+    }
+
     /** Call off the UI thread. Source must be immutable to the caller throughout this operation. */
     static File render(Context context, File source, int w, int h, HighProfileClock.Rate rate,
                        long frames, long first, long end, int bitrate, long byteLimit,

@@ -68,11 +68,11 @@ func highUsage(p *highProject) (int64, error) {
 			return 0, errors.New("asset directory changed")
 		}
 		files, e := os.ReadDir(dir)
-		if e != nil || len(files) > 4 {
+		if e != nil || len(files) > 5 {
 			return 0, errors.New("asset files differ")
 		}
 		for _, f := range files {
-			if f.Name() != "original.mp4" && f.Name() != "receipt.json" && f.Name() != "proxy.mp4" && f.Name() != "proxy.wav" && f.Name() != "proxy.json" {
+			if f.Name() != "original.mp4" && f.Name() != "receipt.json" && f.Name() != "proxy.mp4" && f.Name() != "proxy.wav" && f.Name() != "proxy.json" && f.Name() != "normalized.wav" {
 				return 0, errors.New("unexpected asset file")
 			}
 			i, e := os.Lstat(filepath.Join(dir, f.Name()))
@@ -128,7 +128,7 @@ func (h *highWorkspace) startImport(w http.ResponseWriter, r *http.Request, o ma
 	kind, d := str(o["kind"])
 	name, f := str(o["label"])
 	size, g := num(o["bytes"])
-	if a != nil || b != nil || c != nil || d != nil || f != nil || g != nil || !assetID.MatchString(req) || !assetID.MatchString(ws) || !assetID.MatchString(rev) || (kind != "video" && kind != "audio") || size < 1 || size > highMaxAsset {
+	if a != nil || b != nil || c != nil || d != nil || f != nil || g != nil || !assetID.MatchString(req) || !assetID.MatchString(ws) || !assetID.MatchString(rev) || (kind != "video" && kind != "audio" && kind != "audio-normalized") || size < 1 || size > highMaxAsset {
 		fail(w, 400, "Invalid source receipt or byte ceiling")
 		return
 	}
@@ -300,6 +300,7 @@ func (h *highWorkspace) verifyImport(j *highImport) {
 	hash, i, e := highHash(ctx, path, highMaxAsset)
 	src := timeline2.Source{AssetID: j.AssetID}
 	var pcm *streammedia.PCMEvidence
+	var norm *highNormalized
 	if e == nil && i.Size() == j.Total {
 		t := streammedia.DirectTools{FFmpeg: h.tools.FFmpeg, FFprobe: h.tools.FFprobe}
 		if j.Kind == "video" {
@@ -307,6 +308,21 @@ func (h *highWorkspace) verifyImport(j *highImport) {
 			e = x
 			if e == nil {
 				src.Video = &v
+			}
+		} else if j.Kind == "audio-normalized" {
+			used, x := highUsage(j.Project)
+			free, y := highFree(j.Project.Dir)
+			if x != nil || y != nil {
+				e = errors.New("normalization storage unavailable")
+			} else {
+				cap := min(highMaxProject-used-maxReceipt, free-highReserveFloor, highMaxAsset)
+				n, x := streammedia.NormalizeSelectedAudio(ctx, t, streammedia.DirectAsset{Path: path, SHA256: hash, Bytes: j.Total}, filepath.Join(j.Stage, "normalized.wav"), streammedia.AudioNormalizeOptions{MaxOriginalBytes: highMaxAsset, MaxNormalizedBytes: cap, MaxSamples: min(timeline2.MaxSamples, (cap-44)/4)})
+				e = x
+				if e == nil {
+					src.Audio = &n.Audio
+					pcm = &n.PCM
+					norm = &highNormalized{SHA256: n.NormalizedSHA256, Bytes: n.Bytes, OriginalCodec: n.OriginalCodec, OriginalContainer: n.OriginalContainer}
+				}
 			}
 		} else {
 			a, p, x := streammedia.DiscoverDirectPCM(ctx, t, streammedia.DirectAsset{Path: path, SHA256: hash, Bytes: j.Total}, highMaxAsset, timeline2.MaxSamples)
@@ -327,7 +343,7 @@ func (h *highWorkspace) verifyImport(j *highImport) {
 	}
 	var proxyFiles []string
 	if e == nil {
-		proxyFiles, e = h.prepareProxy(j, src, pcm, hash)
+		proxyFiles, e = h.prepareProxy(j, src, pcm, hash, norm)
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -344,7 +360,7 @@ func (h *highWorkspace) verifyImport(j *highImport) {
 		h.finishImport(j, "failed", "Saved workspace changed")
 		return
 	}
-	receipt := highReceipt{Format: highReceiptFormat, Label: j.Label, Source: src, SHA256: hash, Bytes: j.Total, PCM: pcm}
+	receipt := highReceipt{Format: highReceiptFormat, Label: j.Label, Source: src, SHA256: hash, Bytes: j.Total, PCM: pcm, Normalized: norm}
 	b, x := json.Marshal(receipt)
 	if x != nil || writeNew(filepath.Join(j.Stage, "receipt.json"), b) != nil {
 		h.finishImport(j, "failed", "Receipt publication failed")
@@ -355,7 +371,11 @@ func (h *highWorkspace) verifyImport(j *highImport) {
 		h.finishImport(j, "failed", "Source destination already exists")
 		return
 	} // Fresh destination never replaces any record.
-	for _, name := range append([]string{"original.mp4", "receipt.json"}, proxyFiles...) {
+	files := append([]string{"original.mp4", "receipt.json"}, proxyFiles...)
+	if norm != nil {
+		files = append(files, "normalized.wav")
+	}
+	for _, name := range files {
 		if x = os.Link(filepath.Join(j.Stage, name), filepath.Join(dest, name)); x != nil {
 			h.finishImport(j, "needs-review", "Incomplete source receipt retained for review")
 			return

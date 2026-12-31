@@ -49,7 +49,11 @@ func (p PCMSpool) Slice(c context.Context, a timeline2.AudioInterval) (io.ReadCl
 }
 func probeSelectedPCM(ctx context.Context, t DirectTools, path string, a timeline2.Audio, raw bool) error {
 	args := []string{"-v", "error", "-show_entries", "stream=index,codec_type,codec_name,sample_rate,channels,time_base,start_pts,duration_ts", "-of", "json"}
-	args = append(args, localMOVArgs(path, raw)...)
+	input, wav, e := pcmInput(path, raw)
+	if e != nil {
+		return e
+	}
+	args = append(args, input...)
 	out := limitedCapture{limit: 64 << 10}
 	if e := directRun(ctx, t.FFprobe, &out, args); e != nil {
 		return e
@@ -70,13 +74,17 @@ func probeSelectedPCM(ctx context.Context, t DirectTools, path string, a timelin
 		return audioFail("selected PCM inventory mismatch")
 	}
 	s := v.Streams[0]
-	if s.Index == nil || *s.Index != 0 || s.Type != "audio" || s.Codec != "pcm_s16le" || s.Rate != "48000" || s.Channels != 2 || s.Clock != "1/48000" || s.Start == nil || *s.Start != 0 || s.Duration == nil || *s.Duration != a.DurationSamples {
+	if s.Index == nil || *s.Index != 0 || s.Type != "audio" || s.Codec != "pcm_s16le" || s.Rate != "48000" || s.Channels != 2 || s.Clock != "1/48000" || (!wav && s.Start == nil) || (s.Start != nil && *s.Start != 0) || s.Duration == nil || *s.Duration != a.DurationSamples {
 		return audioFail("selected PCM stream/sample clock differs")
 	}
 	return nil
 }
 func decodeSelectedPCM(ctx context.Context, t DirectTools, path string, raw bool, w io.Writer) error {
-	args := append(directBase(), localMOVArgs(path, raw)...)
+	input, _, e := pcmInput(path, raw)
+	if e != nil {
+		return e
+	}
+	args := append(directBase(), input...)
 	args = append(args, "-map", "0:a:0", "-vn", "-sn", "-dn", "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1")
 	return directRun(ctx, t.FFmpeg, w, args)
 }

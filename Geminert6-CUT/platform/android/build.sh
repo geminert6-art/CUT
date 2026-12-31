@@ -48,7 +48,7 @@ unzip -l "$OUT/CUT-android-unsigned.apk" > "$OUT/APK-CONTENTS.txt"
 if test "${CUT_ANDROID_WITH_TESTS:-0}" = 1; then
     "$HERE/tests/device/make-fixtures.sh" "$work/fixtures"
     mkdir "$work/test-classes" "$work/test-dex"
-    "$JAVA_HOME/bin/javac" --release 8 -cp "$ANDROID_JAR:$work/bridge.jar:$work/app.jar" -d "$work/test-classes" "$HERE/tests/device/NativeQualification.java"
+    "$JAVA_HOME/bin/javac" --release 8 -cp "$ANDROID_JAR:$work/bridge.jar:$work/app.jar" -d "$work/test-classes" "$HERE/tests/device/NativeQualification.java" "$HERE/tests/device/HighProfileNativeQualification.java"
     "$JAVA_HOME/bin/jar" --create --file "$work/test.jar" -C "$work/test-classes" .
     "$BT/d8" --min-api 28 --lib "$ANDROID_JAR" --classpath "$work/app.jar" --classpath "$work/bridge.jar" --output "$work/test-dex" "$work/test.jar"
     "$BT/aapt2" link -I "$ANDROID_JAR" --manifest "$HERE/tests/device/AndroidManifest.xml" --min-sdk-version 28 --target-sdk-version 36 -A "$work/fixtures" -o "$work/test-resources.apk"

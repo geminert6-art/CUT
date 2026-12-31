@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/geminert6-art/cut/captions/raster"
+	"github.com/geminert6-art/cut/captions/stylev2"
 	"github.com/geminert6-art/cut/timeline"
 	"github.com/geminert6-art/cut/timeline2"
 	"io"
@@ -423,4 +425,181 @@ func TestActualCompositePortraitCoverRepeatAndFourLayers(t *testing.T) {
 		t.Fatal(e)
 	}
 	t.Logf("portrait cover + rotated, graded textured layer: 12/12 frames; redundant third/fourth layer identical over %d decoded RGB bytes", 12*720*1280*3)
+}
+
+func TestActualCompositeStyledCaptionsAcrossLayersAndBlack(t *testing.T) {
+	if testing.Short() {
+		t.Skip("actual qualified local FFmpeg tools and bundled font")
+	}
+	ff, fp, font := os.Getenv("CUT_TEST_FFMPEG"), os.Getenv("CUT_TEST_FFPROBE"), os.Getenv("CUT_TEST_FONT")
+	if ff == "" || fp == "" || font == "" {
+		t.Skip("explicit tools and font required")
+	}
+	face, err := os.ReadFile(font)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 55*time.Second)
+	defer cancel()
+	tools := DirectTools{ff, fp}
+	root := t.TempDir()
+	jobs := filepath.Join(root, "jobs")
+	if err = os.Mkdir(jobs, 0700); err != nil {
+		t.Fatal(err)
+	}
+	doc := compositeTestDoc()
+	records := map[string]DirectAsset{}
+	videos := map[string]*timeline2.Video{}
+	for i, fps := range []int64{24, 60} {
+		path := filepath.Join(root, fmt.Sprintf("clip-%d.mp4", i))
+		writeCompositeFixture(t, ff, path, i, fps, false)
+		v, e := DiscoverDirectVideo(ctx, fp, path, 100)
+		if e != nil {
+			t.Fatal(e)
+		}
+		doc.Sources[i].Video = &v
+		videos[doc.Sources[i].AssetID] = &v
+		sha, info, e := digestOrdinary(ctx, path, 20<<20)
+		if e != nil {
+			t.Fatal(e)
+		}
+		records[doc.Sources[i].AssetID] = DirectAsset{Path: path, SHA256: sha, Bytes: info.Size()}
+	}
+	ft := func(n int64) timeline2.Time { return compositeTime(n, 30) }
+	st := stylev2.Style{FontID: "dejavu-sans", FontSizeBps: 650, LineHeightBps: 12500, TextColor: "#ffffffff",
+		Outline:    stylev2.Outline{Enabled: true, WidthMilliEm: 55, Color: "#ff962aff"},
+		Shadow:     stylev2.Shadow{Enabled: true, OffsetXMilliEm: 50, OffsetYMilliEm: 50, BlurMilliEm: 60, Color: "#222222cc"},
+		Background: stylev2.Background{Enabled: true, Color: "#142030e0", PaddingXMilliEm: 250, PaddingYMilliEm: 150, RadiusMilliEm: 140},
+		Position:   stylev2.Position{XBps: 5000, YBps: 9000, Anchor: "bottom-center", Align: "center", MaxWidthBps: 9000, Direction: "auto"},
+		Animation:  stylev2.Animation{Keyframes: []stylev2.Keyframe{{Offset: ft(0), OpacityBps: 9500, ScaleBps: 10000, Easing: "linear"}, {Offset: ft(3), OpacityBps: 10000, ScaleBps: 10500, OffsetXBps: 100, Easing: "linear"}}}}
+	spec := &DirectCaptionSpec{Track: stylev2.Track{Version: 2, Cues: []stylev2.Cue{{ID: recID(502), Start: ft(0), End: ft(6), Text: "Quiet arrival", Style: st}, {ID: recID(503), Start: ft(10), End: ft(14), Text: "Over the horizon", Style: st}}},
+		Face: raster.Face{ID: "dejavu-sans", Bytes: face, Receipt: stylev2.FontReceipt{SHA256: raster.DejaVuSHA, License: raster.DejaVuLicense, Qualified: true}}, MaxCues: 32, MaxPixelWork: 6_000_000_000}
+	o := compositeTestOptions(jobs)
+	plain, err := RenderCompositeVideo(ctx, tools, doc, records, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plain.Close()
+	o.StyledCaptions = spec
+	o.MaxSpoolBytes = 112 << 20
+	a, err := AdmitCompositeVideo(doc, o)
+	if err != nil || a.CaptionActiveFrames != 10 || a.CaptionReferenceBytes != 10*1280*720*3 || a.ReservedBytes != o.MaxSpoolBytes+o.MaxOutputBytes+StyledCaptionScratch {
+		t.Fatal(a, err)
+	}
+	tooSmall := o
+	tooSmall.MaxSpoolBytes = a.ReferenceBytes + a.CaptionReferenceBytes
+	if _, e := AdmitCompositeVideo(doc, tooSmall); e == nil {
+		t.Fatal("missing encoded spool reserve accepted")
+	}
+	wrongSpec := *spec
+	wrongSpec.Face = spec.Face
+	wrongSpec.Face.Bytes = append([]byte(nil), face...)
+	wrongSpec.Face.Bytes[0] ^= 1
+	wrong := o
+	wrong.StyledCaptions = &wrongSpec
+	if _, e := AdmitCompositeVideo(doc, wrong); e == nil {
+		t.Fatal("modified face admitted")
+	}
+	o.Reserve = func(_ context.Context, _ string, n int64) (func(), error) {
+		if n != a.ReservedBytes {
+			t.Fatal("incorrect styled reservation", n, a.ReservedBytes)
+		}
+		return func() {}, nil
+	}
+	styled, err := RenderCompositeVideo(ctx, tools, doc, records, o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer styled.Close()
+	proof := styled.Styled
+	if proof == nil || proof.Frames != 14 || proof.ActiveFrames != 10 || proof.VisibleFrames != 10 || proof.StrongChangedPixels < 5000 || proof.TrackSHA256 == "" || !validDigest(proof.ReferenceRGBA) || !validDigest(proof.DecodedRGBA) {
+		t.Fatal(proof)
+	}
+	plainPipe, err := openRGBAFrames(ctx, tools, plain.Path, 0, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plainPipe.abort()
+	styledPipe, err := openRGBAFrames(ctx, tools, styled.Path, 0, "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer styledPipe.abort()
+	before, after := make([]byte, 1280*720*4), make([]byte, 1280*720*4)
+	var unchangedChecks, changedChecks, maxUpperDelta int
+	for f := 0; f < 14; f++ {
+		if _, err = io.ReadFull(plainPipe.rd, before); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = io.ReadFull(styledPipe.rd, after); err != nil {
+			t.Fatal(err)
+		}
+		on := f < 6 || f >= 10
+		// Check fixed points over the top half; they include the transformed
+		// overlay and its exterior. Caption positioning may not change them.
+		for _, pt := range [][2]int{{100, 100}, {840, 70}, {1100, 270}, {1200, 200}, {700, 290}} {
+			for k := 0; k < 3; k++ {
+				idx := (pt[1]*1280+pt[0])*4 + k
+				delta := absInt(int(before[idx]) - int(after[idx]))
+				maxUpperDelta = max(maxUpperDelta, delta)
+				if delta > 8 {
+					t.Fatal("caption altered lower layer geometry/color", f, pt, k, delta)
+				}
+				unchangedChecks++
+			}
+		}
+		count := 0
+		for y := 500; y < 690; y++ {
+			for x := 350; x < 950; x++ {
+				idx := (y*1280 + x) * 4
+				d := 0
+				for k := 0; k < 3; k++ {
+					d += absInt(int(before[idx+k]) - int(after[idx+k]))
+				}
+				if d >= 48 {
+					count++
+				}
+			}
+		}
+		if on && count < 250 {
+			t.Fatal("caption missing on active frame (including black gaps)", f, count)
+		}
+		if !on && count > 0 {
+			t.Fatal("visible caption leaked into inactive frame", f, count)
+		}
+		changedChecks += count
+	}
+	if err = plainPipe.finish(); err != nil {
+		t.Fatal(err)
+	}
+	if err = styledPipe.finish(); err != nil {
+		t.Fatal(err)
+	}
+	// Produce independent owned base/post reference streams and deliberately
+	// feed the uncaptioned encoded output to the styled verifier. It must
+	// reject, even though both outputs have matching profile/duration/clocks.
+	refpath, basepath := filepath.Join(root, "test-intended.rgb"), filepath.Join(root, "test-underlying.rgb")
+	ref, err := os.OpenFile(refpath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ref.Close()
+	base, err := os.OpenFile(basepath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer base.Close()
+	if err = writeCompositeReference(ctx, tools, a, videos, records, ref, base, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err = ref.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = base.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = verifyCompositeStyled(ctx, tools, refpath, basepath, plain.Path, a.Composition.Timeline, a.captions, false, nil); err == nil {
+		t.Fatal("captionless same-clock movie passed styled fidelity")
+	}
+	t.Logf("verified styled composite %d/14 visible frames incl. four black-gap frames; strong pixel count %d; independently sampled %d unchanged layer channels (max delta %d) and %d independent strongly changed caption-region pixels; missing-caption substitution rejected", proof.VisibleFrames, proof.StrongChangedPixels, unchangedChecks, maxUpperDelta, changedChecks)
 }

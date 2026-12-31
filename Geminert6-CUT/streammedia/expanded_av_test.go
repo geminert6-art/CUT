@@ -55,7 +55,11 @@ func TestExpandedExactAV(t *testing.T) {
 				t.Fatal(e)
 			}
 			tone := recoveryTone(int(samples), 997, 9000)
-			c = exec.Command(ff, "-v", "error", "-f", "s16le", "-ar", "48000", "-ac", "2", "-channel_layout", "stereo", "-i", "pipe:0", "-c:a", "pcm_s16le", "-f", "mov", ap)
+			container := "mov"
+			if x.fps == 60 {
+				container = "wav"
+			}
+			c = exec.Command(ff, "-v", "error", "-f", "s16le", "-ar", "48000", "-ac", "2", "-channel_layout", "stereo", "-i", "pipe:0", "-c:a", "pcm_s16le", "-f", container, ap)
 			c.Stdin = bytes.NewReader(tone)
 			if b, e := c.CombinedOutput(); e != nil {
 				t.Fatal(e, string(b))

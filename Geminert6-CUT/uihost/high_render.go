@@ -32,21 +32,22 @@ type highRender struct {
 	Receipt                                          *highExportView
 }
 type highExportView struct {
-	Styled             *highStyledProof `json:"styled,omitempty"`
-	CaptionRevisionID  string           `json:"captionRevisionId"`
-	CaptionTrackSHA256 string           `json:"captionTrackSha256"`
-	WorkspaceID        string           `json:"workspaceId"`
-	RevisionID         string           `json:"revisionId"`
-	DownloadURL        string           `json:"downloadUrl"`
-	SHA256             string           `json:"sha256"`
-	Bytes              int64            `json:"bytes"`
-	Frames             int64            `json:"frames"`
-	Width              int              `json:"width"`
-	Height             int              `json:"height"`
-	Rate               timeline2.Time   `json:"frameRate"`
-	PresentedSamples   int64            `json:"presentedSamples"`
-	Audio              bool             `json:"audio"`
-	RenderProfile      string           `json:"renderProfile"`
+	Styled             *highStyledProof         `json:"styled,omitempty"`
+	CaptionRevisionID  string                   `json:"captionRevisionId"`
+	CaptionTrackSHA256 string                   `json:"captionTrackSha256"`
+	WorkspaceID        string                   `json:"workspaceId"`
+	RevisionID         string                   `json:"revisionId"`
+	DownloadURL        string                   `json:"downloadUrl"`
+	SHA256             string                   `json:"sha256"`
+	Bytes              int64                    `json:"bytes"`
+	Frames             int64                    `json:"frames"`
+	Width              int                      `json:"width"`
+	Height             int                      `json:"height"`
+	Rate               timeline2.Time           `json:"frameRate"`
+	PresentedSamples   int64                    `json:"presentedSamples"`
+	Audio              bool                     `json:"audio"`
+	RenderProfile      string                   `json:"renderProfile"`
+	Mix                *streammedia.MixEvidence `json:"mix,omitempty"`
 }
 type highRenderView struct {
 	ID          string          `json:"id"`
@@ -85,14 +86,36 @@ func (h *highWorkspace) renderOpts(p *highProject, doc timeline2.Document) strea
 		return func() {}, nil
 	}, OnOrphan: func(r *streammedia.DirectResult) { /* retained private candidate, never published */ }}, MaxPCMSpoolBytes: 512 << 20, MaxPCMDecodeSamples: 4 * timeline2.MaxSamples, MuxReserveBytes: streammedia.MinAVMuxReserve}
 }
-func (h *highWorkspace) compositeOpts(p *highProject, d timeline2.Document) streammedia.DirectOptions {
+func (h *highWorkspace) compositeOpts(p *highProject, d timeline2.Document, styled *streammedia.DirectCaptionSpec) streammedia.DirectOptions {
 	o := h.renderOpts(p, d).DirectOptions
+	o.StyledCaptions = styled
 	plan, e := d.Plan()
 	if e == nil {
-		reference := plan.Frames * int64(plan.Width) * int64(plan.Height) * 3
+		ref := plan.Frames
+		if styled != nil {
+			for _, c := range styled.Track.Cues {
+				a, b, e := c.FrameRange(plan.FrameRate, plan.Frames)
+				if e == nil && b > a {
+					ref += b - a
+				}
+			}
+		}
+		reference := ref * int64(plan.Width) * int64(plan.Height) * 3
 		o.MaxSpoolBytes = min(3<<30, max(128<<20, reference+(128<<20)))
 	}
 	return o
+}
+func needsComposite(d timeline2.Document) bool {
+	if _, e := d.DirectVisualCutPlan(); e != nil {
+		return true
+	}
+	n := 0
+	for _, t := range d.Tracks {
+		if t.Kind == "video" {
+			n++
+		}
+	}
+	return n != 1
 }
 func hasAudioClips(d timeline2.Document) bool {
 	for _, t := range d.Tracks {
@@ -156,25 +179,21 @@ func (h *highWorkspace) startRender(w http.ResponseWriter, r *http.Request, o ma
 		fail(w, 400, "Invalid saved timeline")
 		return
 	}
-	composite := false
-	if _, directErr := d.DirectCutPlan(); directErr != nil || (!hasAudioClips(d) && len(d.Tracks) != 1) {
-		if cp.Cues != 0 || hasAudioClips(d) {
-			fail(w, 400, "Static compositor currently supports silent uncaptioned 720p30 edits only")
-			return
-		}
-		if _, e = streammedia.AdmitCompositeVideo(d, h.compositeOpts(h.active, d)); e != nil {
-			fail(w, 400, "Current composition profile is bounded to silent 720p30, up to four layers")
-			return
-		}
-		composite = true
-	} else if p.Frames > p.FrameRate.Numerator*300 || p.FrameRate.Denominator != 1 || !streammedia.QualifiedDirectRate(p.FrameRate.Numerator) {
-		fail(w, 400, "Current direct profile supports exact integer CFR up to five minutes")
+	if p.Frames < 1 || p.Frames > p.FrameRate.Numerator*300 || p.FrameRate.Denominator != 1 || !streammedia.QualifiedDirectRate(p.FrameRate.Numerator) {
+		fail(w, 400, "Current development output profile is bounded exact integer CFR")
 		return
 	}
 	styled, nActive, styleErr := highStyledSpec(cp, p)
 	if styleErr != nil {
 		fail(w, 409, styleErr.Error())
 		return
+	}
+	composite := needsComposite(d)
+	if !hasAudioClips(d) && composite {
+		if _, e = streammedia.AdmitCompositeVideo(d, h.compositeOpts(h.active, d, styled)); e != nil {
+			fail(w, 400, "Current compositor is bounded to verified 720p30 layers and caption budget")
+			return
+		}
 	}
 	rec := map[string]streammedia.DirectAsset{}
 	for _, s := range d.Sources {
@@ -183,13 +202,16 @@ func (h *highWorkspace) startRender(w http.ResponseWriter, r *http.Request, o ma
 			fail(w, 409, "Verified original unavailable")
 			return
 		}
-		rec[s.AssetID] = streammedia.DirectAsset{Path: filepath.Join(a.Dir, "original.mp4"), SHA256: a.Receipt.SHA256, Bytes: a.Receipt.Bytes}
+		rec[s.AssetID] = a.renderAsset()
 	}
 	if hasAudioClips(d) {
 		avopts := h.renderOpts(h.active, d)
 		avopts.StyledCaptions = styled
+		if composite {
+			avopts.DirectOptions = h.compositeOpts(h.active, d, styled)
+		}
 		if _, e = streammedia.AdmitDirectAV(d, avopts); e != nil {
-			fail(w, 400, "Current A/V profile requires separate stereo PCM and one contiguous exact video layer")
+			fail(w, 400, "Current A/V profile requires qualified video and exact separate stereo PCM within bounded workload")
 			return
 		}
 	} else if !composite && len(d.Tracks) != 1 {
@@ -268,6 +290,9 @@ func (h *highWorkspace) runRender(j *highRender) {
 	defer j.Cancel()
 	o := h.renderOpts(j.Project, j.Doc)
 	o.StyledCaptions = j.Styled
+	if j.Composite {
+		o.DirectOptions = h.compositeOpts(j.Project, j.Doc, j.Styled)
+	}
 	o.Progress = func(p string, n, total int64) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
@@ -279,6 +304,7 @@ func (h *highWorkspace) runRender(j *highRender) {
 	var out *streammedia.DirectResult
 	var e error
 	var samples int64
+	var mix *streammedia.MixEvidence
 	audio := hasAudioClips(j.Doc)
 	if audio {
 		var r *streammedia.DirectAVResult
@@ -286,9 +312,10 @@ func (h *highWorkspace) runRender(j *highRender) {
 		if r != nil {
 			out = r.DirectResult
 			samples = r.Audio.PresentedSamples
+			mix = r.Mix
 		}
 	} else if j.Composite {
-		cp := h.compositeOpts(j.Project, j.Doc)
+		cp := h.compositeOpts(j.Project, j.Doc, j.Styled)
 		cp.Progress = o.Progress
 		out, e = streammedia.RenderCompositeVideo(ctx, t, j.Doc, j.Records, cp)
 	} else {
@@ -314,7 +341,11 @@ func (h *highWorkspace) runRender(j *highRender) {
 		}
 		j.State = "failed"
 		j.Error = "Render verification failed; previous saved project retained"
-		if j.CaptionPin.Cues > 0 {
+		var clipping *streammedia.PCMClippingError
+		if errors.As(e, &clipping) {
+			j.Error = "Mixed audio clips. Reduce track gain before rendering; previous output retained."
+		}
+		if j.CaptionPin.Cues > 0 && clipping == nil {
 			j.Error = "Captioned movie was not verified or published. Check text fit, size and effects; the saved captions and last verified export are retained."
 		}
 		if ctx.Err() != nil || h.closing {
@@ -342,7 +373,7 @@ func (h *highWorkspace) runRender(j *highRender) {
 	if j.Composite {
 		profile = "static-composite"
 	}
-	v := highExportView{RenderProfile: profile, Styled: styledProof, CaptionRevisionID: j.CaptionPin.CaptionRevisionID, CaptionTrackSHA256: j.CaptionPin.TrackSHA256, WorkspaceID: j.Workspace, RevisionID: j.Revision, DownloadURL: "/high/exports/" + id, SHA256: hash, Bytes: out.Bytes, Frames: out.Frames, Width: out.Width, Height: out.Height, Rate: out.Rate, PresentedSamples: samples, Audio: audio}
+	v := highExportView{RenderProfile: profile, Mix: mix, Styled: styledProof, CaptionRevisionID: j.CaptionPin.CaptionRevisionID, CaptionTrackSHA256: j.CaptionPin.TrackSHA256, WorkspaceID: j.Workspace, RevisionID: j.Revision, DownloadURL: "/high/exports/" + id, SHA256: hash, Bytes: out.Bytes, Frames: out.Frames, Width: out.Width, Height: out.Height, Rate: out.Rate, PresentedSamples: samples, Audio: audio}
 	old := h.exported
 	h.exported = &highExport{token: id, result: out, info: info, view: v}
 	h.retire(old)

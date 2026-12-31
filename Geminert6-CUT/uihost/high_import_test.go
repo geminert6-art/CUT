@@ -39,11 +39,13 @@ func TestRecoveredHighImportActualChunks(t *testing.T) {
 	var s highState
 	must(t, json.Unmarshal(post("/api/high/new", map[string]any{"workspaceId": "", "revisionId": "", "title": "240 actual", "output": f, "duration": timeline2.Time{Numerator: 1, Denominator: 20}}, 200), &s))
 	d := t.TempDir()
-	for i, kind := range []string{"video", "audio"} {
+	for i, kind := range []string{"video", "audio", "audio-normalized"} {
 		path := filepath.Join(d, kind+".mov")
 		var c *exec.Cmd
 		if kind == "video" {
 			c = exec.Command(ff, "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=240", "-frames:v", "12", "-vf", "setsar=1", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2", "-bf", "0", "-pix_fmt", "yuv420p", "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709:range=tv", "-color_range", "tv", "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-video_track_timescale", "240000", path)
+		} else if kind == "audio-normalized" {
+			c = exec.Command(ff, "-v", "error", "-f", "lavfi", "-i", "sine=frequency=997:sample_rate=44100:duration=0.05", "-ac", "1", "-c:a", "libmp3lame", "-f", "mp3", path)
 		} else {
 			c = exec.Command(ff, "-v", "error", "-f", "lavfi", "-i", "sine=frequency=997:sample_rate=48000:duration=0.05", "-ac", "2", "-c:a", "pcm_s16le", "-f", "mov", path)
 		}
@@ -95,17 +97,21 @@ func TestRecoveredHighImportActualChunks(t *testing.T) {
 		}
 		_, raw := r.call(t, "GET", "/api/high/state", nil, "", nil, 200)
 		must(t, json.Unmarshal(raw, &s))
-		if len(s.SourceViews) != i+1 || !s.SourceViews[i].Available || s.SourceViews[i].Kind != kind || s.RevisionID != j.AcceptedRevision {
+		if len(s.SourceViews) != i+1 || !s.SourceViews[i].Available || s.SourceViews[i].Kind != map[string]string{"video": "video", "audio": "audio", "audio-normalized": "audio"}[kind] || s.RevisionID != j.AcceptedRevision {
 			t.Fatal(s.SourceViews, s.RevisionID, j)
 		}
 		proxy := s.SourceViews[i].Proxy
-		if proxy == nil || proxy.SourceSHA256 != s.SourceViews[i].SHA256 || proxy.URL != "/high/media/"+s.SourceViews[i].AssetID {
+		expectedSHA := s.SourceViews[i].SHA256
+		if s.SourceViews[i].Normalized {
+			expectedSHA = s.SourceViews[i].RenderSHA256
+		}
+		if proxy == nil || proxy.SourceSHA256 != expectedSHA || proxy.URL != "/high/media/"+s.SourceViews[i].AssetID {
 			t.Fatal("missing verified proxy", proxy)
 		}
 		if kind == "video" && (proxy.Frames != 2 || proxy.OrdinalStep != 8 || proxy.Width != 960 || proxy.Height != 540) {
 			t.Fatal(proxy)
 		}
-		if kind == "audio" && (proxy.SourceSamples != 2400 || proxy.Bytes != 9644) {
+		if kind != "video" && (proxy.SourceSamples != 2400 || proxy.Bytes != 9644) {
 			t.Fatal(proxy)
 		}
 		headers, payload := r.call(t, "GET", proxy.URL, nil, "", nil, 200)
@@ -125,7 +131,7 @@ func TestRecoveredHighImportActualChunks(t *testing.T) {
 	}
 	open := map[string]any{"workspaceId": s.WorkspaceID, "revisionId": s.RevisionID, "targetWorkspaceId": s.WorkspaceID}
 	must(t, json.Unmarshal(post("/api/high/open", open, 200), &s))
-	if len(s.SourceViews) != 2 || !s.SourceViews[0].Available || !s.SourceViews[1].Available {
+	if len(s.SourceViews) != 3 || !s.SourceViews[0].Available || !s.SourceViews[1].Available {
 		t.Fatal(s.SourceViews)
 	}
 	req := "10000000-0000-4000-8000-000000000099"
@@ -154,7 +160,7 @@ func TestRecoveredHighImportActualChunks(t *testing.T) {
 	vc := timeline2.Clip{ID: "10000000-0000-4000-8000-000000000310", AssetID: s.SourceViews[0].AssetID, At: zero, Start: zero, End: end, Speed: one, Enabled: true, Video: &timeline2.VideoEdit{Fit: "contain", OpacityPermille: 1000}}
 	apply(timeline2.Command{Op: "insert-clip", TrackID: vt, Clip: &vc})
 	apply(timeline2.Command{Op: "add-track", TrackID: at, Kind: "audio", Name: "Audio"})
-	ac := timeline2.Clip{ID: "10000000-0000-4000-8000-000000000311", AssetID: s.SourceViews[1].AssetID, At: zero, Start: zero, End: end, Speed: one, Enabled: true, Audio: &timeline2.AudioEdit{FadeIn: zero, FadeOut: zero, RateMode: "none"}}
+	ac := timeline2.Clip{ID: "10000000-0000-4000-8000-000000000311", AssetID: s.SourceViews[2].AssetID, At: zero, Start: zero, End: end, Speed: one, Enabled: true, Audio: &timeline2.AudioEdit{FadeIn: zero, FadeOut: zero, RateMode: "none"}}
 	apply(timeline2.Command{Op: "insert-clip", TrackID: at, Clip: &ac})
 	scope = map[string]any{"workspaceId": s.WorkspaceID, "revisionId": s.RevisionID, "requestId": "10000000-0000-4000-8000-000000000551"}
 	var rv highRenderView

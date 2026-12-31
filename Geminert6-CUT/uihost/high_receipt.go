@@ -19,28 +19,38 @@ const highMaxAsset int64 = 8 << 30
 const highMaxProject int64 = 32 << 30
 const highReceiptFormat = "cut.high.source.2"
 
+type highNormalized struct {
+	SHA256            string `json:"sha256"`
+	Bytes             int64  `json:"bytes"`
+	OriginalCodec     string `json:"originalCodec"`
+	OriginalContainer string `json:"originalContainer"`
+}
 type highReceipt struct {
-	Format string                   `json:"format"`
-	Label  string                   `json:"label"`
-	Source timeline2.Source         `json:"source"`
-	SHA256 string                   `json:"sha256"`
-	Bytes  int64                    `json:"bytes"`
-	PCM    *streammedia.PCMEvidence `json:"pcm,omitempty"`
+	Format     string                   `json:"format"`
+	Label      string                   `json:"label"`
+	Source     timeline2.Source         `json:"source"`
+	SHA256     string                   `json:"sha256"`
+	Bytes      int64                    `json:"bytes"`
+	PCM        *streammedia.PCMEvidence `json:"pcm,omitempty"`
+	Normalized *highNormalized          `json:"normalized,omitempty"`
 }
 type highRecord struct {
-	Receipt highReceipt
-	Dir     string
-	Info    os.FileInfo
-	Proxy   *highProxyRecord
+	Receipt        highReceipt
+	Dir            string
+	Info           os.FileInfo
+	Proxy          *highProxyRecord
+	NormalizedInfo os.FileInfo
 }
 type highSourceView struct {
-	AssetID   string         `json:"assetId"`
-	Label     string         `json:"label"`
-	Kind      string         `json:"kind"`
-	SHA256    string         `json:"sha256,omitempty"`
-	Bytes     int64          `json:"bytes,omitempty"`
-	Available bool           `json:"available"`
-	Proxy     *highProxyView `json:"proxy,omitempty"`
+	AssetID      string         `json:"assetId"`
+	Label        string         `json:"label"`
+	Kind         string         `json:"kind"`
+	SHA256       string         `json:"sha256,omitempty"`
+	Bytes        int64          `json:"bytes,omitempty"`
+	Available    bool           `json:"available"`
+	Proxy        *highProxyView `json:"proxy,omitempty"`
+	RenderSHA256 string         `json:"renderSha256,omitempty"`
+	Normalized   bool           `json:"normalized,omitempty"`
 }
 
 func highIdentity(a, b os.FileInfo) bool {
@@ -92,7 +102,14 @@ func (a *highRecord) available(s timeline2.Source) bool {
 		return false
 	}
 	i, e := os.Lstat(filepath.Join(a.Dir, "original.mp4"))
-	return e == nil && highIdentity(a.Info, i)
+	if e != nil || !highIdentity(a.Info, i) {
+		return false
+	}
+	if a.Receipt.Normalized != nil {
+		j, x := os.Lstat(filepath.Join(a.Dir, "normalized.wav"))
+		return x == nil && highIdentity(a.NormalizedInfo, j)
+	}
+	return true
 }
 func loadHighRecord(ctx context.Context, dir string, src timeline2.Source) (*highRecord, error) {
 	if !assetID.MatchString(src.AssetID) || ordinaryDir(dir) != nil {
@@ -122,6 +139,18 @@ func loadHighRecord(ctx context.Context, dir string, src timeline2.Source) (*hig
 		return nil, errors.New("original receipt differs")
 	}
 	record := &highRecord{Receipt: r, Dir: dir, Info: i}
+	if r.Normalized != nil {
+		n := r.Normalized
+		if src.Audio == nil || src.Video != nil || r.PCM == nil || !hexDigest.MatchString(n.SHA256) || n.Bytes != r.PCM.Bytes+44 || n.Bytes > highMaxAsset || n.OriginalCodec == "" || n.OriginalContainer == "" {
+			return nil, errors.New("normalized receipt mismatch")
+		}
+		nh, ni, x := highHash(ctx, filepath.Join(dir, "normalized.wav"), highMaxAsset)
+		if x != nil || nh != n.SHA256 || ni.Size() != n.Bytes {
+			return nil, errors.New("normalized audio changed")
+		}
+		record.NormalizedInfo = ni
+	}
+
 	record.Proxy, _ = loadHighProxy(ctx, record)
 	return record, nil
 }
@@ -140,9 +169,20 @@ func (p *highProject) views(d timeline2.Document) []highSourceView {
 				v.SHA256 = a.Receipt.SHA256
 				v.Bytes = a.Receipt.Bytes
 				v.Proxy = a.proxyView(s)
+				v.Normalized = a.Receipt.Normalized != nil
+				if v.Normalized {
+					v.RenderSHA256 = a.Receipt.Normalized.SHA256
+				}
 			}
 		}
 		out = append(out, v)
 	}
 	return out
+}
+
+func (a *highRecord) renderAsset() streammedia.DirectAsset {
+	if a.Receipt.Normalized != nil {
+		return streammedia.DirectAsset{Path: filepath.Join(a.Dir, "normalized.wav"), SHA256: a.Receipt.Normalized.SHA256, Bytes: a.Receipt.Normalized.Bytes}
+	}
+	return streammedia.DirectAsset{Path: filepath.Join(a.Dir, "original.mp4"), SHA256: a.Receipt.SHA256, Bytes: a.Receipt.Bytes}
 }

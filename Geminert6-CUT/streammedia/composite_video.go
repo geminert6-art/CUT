@@ -23,6 +23,9 @@ type CompositeAdmission struct {
 	Composition                                              timeline2.CompositionPlan
 	ReferenceBytes, ReservedBytes, DecodeFrames, LayerPixels int64
 	SourceIDs                                                []string
+	// Only active caption frames require the underlying, unpainted reference.
+	CaptionReferenceBytes, CaptionActiveFrames int64
+	captions                                   *compositeCaptionAdmission
 }
 
 // AdmitCompositeVideo describes a separate, bounded, silent composition
@@ -31,8 +34,8 @@ func AdmitCompositeVideo(d timeline2.Document, o DirectOptions) (CompositeAdmiss
 	var a CompositeAdmission
 	if o.MaxAssetBytes < 1 || o.MaxSpoolBytes < 1 || o.MaxOutputBytes < 1 || o.MaxSpoolBytes > math.MaxInt64-o.MaxOutputBytes ||
 		o.MaxFrames < 1 || o.MaxFrames > timeline2.MaxFrames || o.MaxClips < 1 || o.MaxClips > 64 ||
-		o.MaxDecodedFrames < 1 || o.MaxDecodedFrames > 12*timeline2.MaxFrames || o.StyledCaptions != nil {
-		return a, directFail("explicit bounded silent composition budget required; styled captions not qualified")
+		o.MaxDecodedFrames < 1 || o.MaxDecodedFrames > 12*timeline2.MaxFrames {
+		return a, directFail("explicit bounded silent composition budget required")
 	}
 	for _, t := range d.Tracks {
 		if t.Kind == "audio" && len(t.Clips) > 0 {
@@ -65,11 +68,24 @@ func AdmitCompositeVideo(d timeline2.Document, o DirectOptions) (CompositeAdmiss
 		byID[source.AssetID] = v
 	}
 	a.ReferenceBytes = s.Frames * int64(s.Width*s.Height*3)
-	if a.ReferenceBytes > o.MaxSpoolBytes-minCompositeEncodedSpool {
+	a.ReservedBytes = o.MaxSpoolBytes + o.MaxOutputBytes
+	a.DecodeFrames = s.Frames * 4 // storage/presentation metadata/pixel decode proof
+	if o.StyledCaptions != nil {
+		a.captions, err = admitCompositeCaptions(d, s, o.StyledCaptions)
+		if err != nil {
+			return CompositeAdmission{}, err
+		}
+		a.CaptionActiveFrames = a.captions.active
+		a.CaptionReferenceBytes = a.CaptionActiveFrames * int64(s.Width*s.Height*3)
+		if a.ReservedBytes > math.MaxInt64-StyledCaptionScratch {
+			return CompositeAdmission{}, directFail("styled composition storage reservation overflow")
+		}
+		a.ReservedBytes += StyledCaptionScratch
+		a.DecodeFrames += 2 * s.Frames // independent raw/presented caption RGB readback
+	}
+	if a.ReferenceBytes+a.CaptionReferenceBytes > o.MaxSpoolBytes-minCompositeEncodedSpool {
 		return CompositeAdmission{}, directFail("RGB verification reference exceeds spool budget")
 	}
-	a.ReservedBytes = o.MaxSpoolBytes + o.MaxOutputBytes
-	a.DecodeFrames = s.Frames * 4 // encode, storage/presentation metadata/decode proof
 	seen := map[string]bool{}
 	for i, x := range s.Visuals {
 		v := byID[x.AssetID]
@@ -198,10 +214,19 @@ func writeComplete(w io.Writer, b []byte) error {
 // The caller owns a bounded reference file. Only the active layer decoders,
 // their one decoded frame each, their spatial lookup tables, and one output
 // raster are kept live. No project-sized memory allocation is made.
-func writeCompositeReference(ctx context.Context, t DirectTools, a CompositeAdmission, sources map[string]*timeline2.Video, records map[string]DirectAsset, out io.Writer, progress func(string, int64, int64)) error {
+func writeCompositeReference(ctx context.Context, t DirectTools, a CompositeAdmission, sources map[string]*timeline2.Video, records map[string]DirectAsset, out, captionBase io.Writer, progress func(string, int64, int64)) error {
 	p := a.Composition
 	s := p.Timeline
 	canvas := make([]byte, s.Width*s.Height*3)
+	var styled *compositeCaptionPainter
+	if a.captions != nil {
+		if captionBase == nil {
+			return directFail("missing underlying caption reference")
+		}
+		styled = makeCompositeCaptionPainter(ctx, t, s, a.captions, captionBase)
+	} else if captionBase != nil {
+		return directFail("unexpected underlying caption reference")
+	}
 	active := map[int]*compositeCursor{}
 	defer func() {
 		for _, q := range active {
@@ -251,6 +276,11 @@ func writeCompositeReference(ctx context.Context, t DirectTools, a CompositeAdmi
 					return err
 				}
 			}
+			if styled != nil {
+				if err := styled.paint(f, canvas); err != nil {
+					return err
+				}
+			}
 			if err := writeComplete(out, canvas); err != nil {
 				return err
 			}
@@ -272,6 +302,9 @@ func writeCompositeReference(ctx context.Context, t DirectTools, a CompositeAdmi
 	}
 	if done != s.Frames {
 		return directFail("composition ended before full project")
+	}
+	if styled != nil && styled.active != a.CaptionActiveFrames {
+		return directFail("captioned reference active-frame count differs")
 	}
 	return ctx.Err()
 }
@@ -348,8 +381,38 @@ func RenderCompositeVideo(ctx context.Context, t DirectTools, d timeline2.Docume
 	}
 	defer ref.Close()
 	capRef := &cappedWriter{w: ref, left: a.ReferenceBytes}
-	if err = writeCompositeReference(ctx, t, a, sources, selected, capRef, o.Progress); err != nil {
+	var captionBase *os.File
+	var captionWriter *cappedWriter
+	var captionPath, captionHash string
+	var captionInfo os.FileInfo
+	var baseWriter io.Writer
+	if a.captions != nil {
+		captionPath = filepath.Join(r.dir, "before-caption-active.rgb")
+		captionBase, err = os.OpenFile(captionPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return nil, err
+		}
+		defer captionBase.Close()
+		captionWriter = &cappedWriter{w: captionBase, left: a.CaptionReferenceBytes}
+		baseWriter = captionWriter
+	}
+	if err = writeCompositeReference(ctx, t, a, sources, selected, capRef, baseWriter, o.Progress); err != nil {
 		return nil, err
+	}
+	if captionBase != nil {
+		if captionWriter.n != a.CaptionReferenceBytes {
+			return nil, directFail("caption base reference byte count differs")
+		}
+		if err = captionBase.Sync(); err != nil {
+			return nil, err
+		}
+		if err = captionBase.Close(); err != nil {
+			return nil, err
+		}
+		captionHash, captionInfo, err = digestOrdinary(ctx, captionPath, a.CaptionReferenceBytes)
+		if err != nil || captionInfo.Size() != a.CaptionReferenceBytes {
+			return nil, directFail("caption base reference changed")
+		}
 	}
 	if capRef.n != a.ReferenceBytes {
 		return nil, directFail("composition reference byte count differs")
@@ -370,7 +433,7 @@ func RenderCompositeVideo(ctx context.Context, t DirectTools, d timeline2.Docume
 		return nil, err
 	}
 	defer f.Close()
-	capEnc := &cappedWriter{w: f, left: o.MaxSpoolBytes - a.ReferenceBytes}
+	capEnc := &cappedWriter{w: f, left: o.MaxSpoolBytes - a.ReferenceBytes - a.CaptionReferenceBytes}
 	profile := annexProfile{}
 	guard := &annexGuard{w: capEnc, p: &profile, expected: p.Frames}
 	if err = encodeCompositeReference(ctx, t, reference, p, guard); err != nil {
@@ -420,6 +483,17 @@ func RenderCompositeVideo(ctx context.Context, t DirectTools, d timeline2.Docume
 		if err = verifyCompositePixels(ctx, t, reference, r.Path, p, raw, o.Progress); err != nil {
 			return nil, err
 		}
+		if a.captions != nil {
+			proof, e := verifyCompositeStyled(ctx, t, reference, captionPath, r.Path, p, a.captions, raw, o.Progress)
+			if e != nil {
+				return nil, e
+			}
+			if r.Styled == nil {
+				r.Styled = &proof
+			} else if *r.Styled != proof {
+				return nil, directFail("raw/presented composite styled proof differs")
+			}
+		}
 	}
 	for id, old := range prior {
 		rec := selected[id]
@@ -434,6 +508,15 @@ func RenderCompositeVideo(ctx context.Context, t DirectTools, d timeline2.Docume
 	}
 	if err = os.Remove(reference); err != nil {
 		return nil, err
+	}
+	if a.captions != nil {
+		cHash, cIdentity, e := digestOrdinary(ctx, captionPath, a.CaptionReferenceBytes)
+		if e != nil || cHash != captionHash || !sameFile(cIdentity, captionInfo) {
+			return nil, directFail("underlying caption reference changed during proof")
+		}
+		if err = os.Remove(captionPath); err != nil {
+			return nil, err
+		}
 	}
 	hash, identity, err = digestOrdinary(ctx, r.Path, o.MaxOutputBytes)
 	if err != nil || hash != h || !sameFile(info, identity) {
