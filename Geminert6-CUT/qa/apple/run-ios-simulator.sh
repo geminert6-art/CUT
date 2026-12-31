@@ -41,6 +41,7 @@ failed_stage=next((k for k in ['source','tools','simulator','native-binding','na
 logs={'native-binding':'binding.log','native-fixtures':'fixture.log','native-build':'xcodebuild-build.log','native-tests':'xcodebuild.log'}
 diagnostic=log(logs[failed_stage]) if failed_stage in logs else ''
 patterns=[
+ ('swift-wrapper-declaration',r'property wrapper can only apply to a single variable|property wrapper can only be applied to a single variable'),
  ('swift-missing-symbol',r'cannot find [^\n]* in scope|cannot find type [^\n]*|use of unresolved identifier|cannot find operator'),
  ('swift-type-mismatch',r'cannot convert value of type|cannot convert return expression|cannot assign value of type|binary operator [^\n]* cannot be applied|conflicting arguments to generic parameter|type [^\n]* does not conform'),
  ('swift-argument-label',r'incorrect argument label|missing argument label|extra argument|missing argument for parameter|argument passed to call that takes no arguments|no exact matches'),
