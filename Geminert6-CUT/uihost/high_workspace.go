@@ -241,6 +241,11 @@ func (h *highWorkspace) current() (highState, error) {
 	if e != nil {
 		return s, e
 	}
+	for _, src := range d.Sources {
+		if a := h.active.Records[src.AssetID]; a != nil && a.proxyView(src) != nil {
+			caps["preview"] = true
+		}
+	}
 	caps["edit"] = !h.highBusy()
 	caps["render"] = false
 	if !h.highBusy() && p.Frames > 0 && p.FrameRate.Denominator == 1 && (p.FrameRate.Numerator == 30 || p.FrameRate.Numerator == 240) && p.Frames <= p.FrameRate.Numerator*300 && h.tools.FFmpeg != "" && h.tools.FFprobe != "" {

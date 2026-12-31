@@ -31,14 +31,16 @@ type highRecord struct {
 	Receipt highReceipt
 	Dir     string
 	Info    os.FileInfo
+	Proxy   *highProxyRecord
 }
 type highSourceView struct {
-	AssetID   string `json:"assetId"`
-	Label     string `json:"label"`
-	Kind      string `json:"kind"`
-	SHA256    string `json:"sha256,omitempty"`
-	Bytes     int64  `json:"bytes,omitempty"`
-	Available bool   `json:"available"`
+	AssetID   string         `json:"assetId"`
+	Label     string         `json:"label"`
+	Kind      string         `json:"kind"`
+	SHA256    string         `json:"sha256,omitempty"`
+	Bytes     int64          `json:"bytes,omitempty"`
+	Available bool           `json:"available"`
+	Proxy     *highProxyView `json:"proxy,omitempty"`
 }
 
 func highIdentity(a, b os.FileInfo) bool {
@@ -119,7 +121,9 @@ func loadHighRecord(ctx context.Context, dir string, src timeline2.Source) (*hig
 	if e != nil || sha != r.SHA256 || i.Size() != r.Bytes {
 		return nil, errors.New("original receipt differs")
 	}
-	return &highRecord{r, dir, i}, nil
+	record := &highRecord{Receipt: r, Dir: dir, Info: i}
+	record.Proxy, _ = loadHighProxy(ctx, record)
+	return record, nil
 }
 func (p *highProject) views(d timeline2.Document) []highSourceView {
 	out := []highSourceView{}
@@ -135,6 +139,7 @@ func (p *highProject) views(d timeline2.Document) []highSourceView {
 				v.Available = true
 				v.SHA256 = a.Receipt.SHA256
 				v.Bytes = a.Receipt.Bytes
+				v.Proxy = a.proxyView(s)
 			}
 		}
 		out = append(out, v)

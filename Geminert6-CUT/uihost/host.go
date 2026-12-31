@@ -361,6 +361,12 @@ func (h *host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case read && strings.HasPrefix(r.URL.Path, "/high/media/"):
+		if h.High == nil {
+			fail(w, 404, "High-profile development editor unavailable")
+			return
+		}
+		h.High.serveProxy(w, r)
 	case read && strings.HasPrefix(r.URL.Path, "/high/exports/"):
 		if h.High == nil {
 			fail(w, 404, "High-profile development editor unavailable")

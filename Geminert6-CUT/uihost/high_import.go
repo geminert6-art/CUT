@@ -68,11 +68,11 @@ func highUsage(p *highProject) (int64, error) {
 			return 0, errors.New("asset directory changed")
 		}
 		files, e := os.ReadDir(dir)
-		if e != nil || len(files) > 2 {
+		if e != nil || len(files) > 4 {
 			return 0, errors.New("asset files differ")
 		}
 		for _, f := range files {
-			if f.Name() != "original.mp4" && f.Name() != "receipt.json" {
+			if f.Name() != "original.mp4" && f.Name() != "receipt.json" && f.Name() != "proxy.mp4" && f.Name() != "proxy.wav" && f.Name() != "proxy.json" {
 				return 0, errors.New("unexpected asset file")
 			}
 			i, e := os.Lstat(filepath.Join(dir, f.Name()))
@@ -325,6 +325,10 @@ func (h *highWorkspace) verifyImport(j *highImport) {
 			e = errors.New("source changed during validation")
 		}
 	}
+	var proxyFiles []string
+	if e == nil {
+		proxyFiles, e = h.prepareProxy(j, src, pcm, hash)
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if j.Ctx.Err() != nil || ctx.Err() != nil || h.closing {
@@ -351,7 +355,7 @@ func (h *highWorkspace) verifyImport(j *highImport) {
 		h.finishImport(j, "failed", "Source destination already exists")
 		return
 	} // Fresh destination never replaces any record.
-	for _, name := range []string{"original.mp4", "receipt.json"} {
+	for _, name := range append([]string{"original.mp4", "receipt.json"}, proxyFiles...) {
 		if x = os.Link(filepath.Join(j.Stage, name), filepath.Join(dest, name)); x != nil {
 			h.finishImport(j, "needs-review", "Incomplete source receipt retained for review")
 			return

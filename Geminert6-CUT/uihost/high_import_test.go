@@ -98,6 +98,26 @@ func TestRecoveredHighImportActualChunks(t *testing.T) {
 		if len(s.SourceViews) != i+1 || !s.SourceViews[i].Available || s.SourceViews[i].Kind != kind || s.RevisionID != j.AcceptedRevision {
 			t.Fatal(s.SourceViews, s.RevisionID, j)
 		}
+		proxy := s.SourceViews[i].Proxy
+		if proxy == nil || proxy.SourceSHA256 != s.SourceViews[i].SHA256 || proxy.URL != "/high/media/"+s.SourceViews[i].AssetID {
+			t.Fatal("missing verified proxy", proxy)
+		}
+		if kind == "video" && (proxy.Frames != 2 || proxy.OrdinalStep != 8 || proxy.Width != 960 || proxy.Height != 540) {
+			t.Fatal(proxy)
+		}
+		if kind == "audio" && (proxy.SourceSamples != 2400 || proxy.Bytes != 9644) {
+			t.Fatal(proxy)
+		}
+		headers, payload := r.call(t, "GET", proxy.URL, nil, "", nil, 200)
+		pSum := sha256.Sum256(payload)
+		if hex.EncodeToString(pSum[:]) != proxy.SHA256 || int64(len(payload)) != proxy.Bytes || headers.Get("Content-Type") != proxy.MIME {
+			t.Fatal("actual proxy bytes differ")
+		}
+		_, part := r.call(t, "GET", proxy.URL, nil, "", map[string]string{"Range": "bytes=0-31"}, 206)
+		if len(part) != 32 {
+			t.Fatal("proxy Range")
+		}
+		r.call(t, "GET", proxy.URL, nil, "https://example.invalid", nil, 403)
 		must(t, json.Unmarshal(post("/api/high/import/start", start, 200), &j2))
 		if j2.ID != j.ID || j2.AcceptedRevision != j.AcceptedRevision {
 			t.Fatal("idempotent terminal replay failed")
@@ -175,5 +195,28 @@ func TestRecoveredHighImportActualChunks(t *testing.T) {
 		t.Fatal("range")
 	}
 	t.Logf("verified actual authenticated A/V download: %d frames, %d stereo sample pairs, %d bytes", rv.Receipt.Frames, rv.Receipt.PresentedSamples, rv.Receipt.Bytes)
+
+	// Corrupt only an owned synthetic derivative; the selected source must
+	// remain available and no stale proxy may be served or silently reused.
+	previous := s.SourceViews[0].Proxy
+	if previous == nil {
+		t.Fatal("proxy missing before cache invalidation")
+	}
+	r.h.High.mu.Lock()
+	path := filepath.Join(r.h.High.active.Records[s.SourceViews[0].AssetID].Dir, "proxy.mp4")
+	r.h.High.mu.Unlock()
+	must(t, os.WriteFile(path, []byte("synthetic invalid derivative"), 0600))
+	_, raw := r.call(t, "GET", "/api/high/state", nil, "", nil, 200)
+	s = highState{}
+	must(t, json.Unmarshal(raw, &s))
+	if !s.SourceViews[0].Available || s.SourceViews[0].Proxy != nil {
+		t.Fatal("invalid proxy exposed or original lost")
+	}
+	r.call(t, "GET", previous.URL, nil, "", nil, 404)
+	open = map[string]any{"workspaceId": s.WorkspaceID, "revisionId": s.RevisionID, "targetWorkspaceId": s.WorkspaceID}
+	must(t, json.Unmarshal(post("/api/high/open", open, 200), &s))
+	if !s.SourceViews[0].Available || s.SourceViews[0].Proxy != nil {
+		t.Fatal("invalid cache reloaded")
+	}
 
 }
