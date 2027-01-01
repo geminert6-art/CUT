@@ -177,7 +177,7 @@ func (h *host) trimRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	switch path {
 	case "/pilot/new", "/pilot/save", "/pilot/render", "/pilot/quit":
-	case "/pilot/caption":
+	case "/pilot/caption", "/pilot/save-look-v2", "/pilot/render-neutral-v2":
 		if !x.styledLinkedPilot {
 			fail(w, 404, "Unknown trim operation")
 			return

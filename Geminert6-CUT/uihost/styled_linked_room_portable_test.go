@@ -118,7 +118,35 @@ func (x *styledPortableHost) pinStyledLinked(ctx context.Context, h *highWorkspa
 	}
 	return func() { f.Close() }, nil
 }
+func (x *styledPortableHost) pinOptionalStyledLinked(ctx context.Context, h *highWorkspace, d timeline2.Document, c highCaptionSummary, ref *timeline2.LUTEdit) (func(), error) {
+	if ctx.Err() != nil || !h.styledLinkedPilot || h.active == nil || len(d.Sources) != 1 || !timeline2.StyledLinkedOptionalShape(d) || (ref == nil && c.Cues != 0) {
+		return nil, errors.New("fixture optional scope")
+	}
+	r := h.active.Records[d.Sources[0].AssetID]
+	if r == nil || !r.available(d.Sources[0]) {
+		return nil, errors.New("fixture source")
+	}
+	if ref != nil {
+		l, _, e := x.selectedEffectsLUT(h)
+		pin := *ref
+		pin.IntensityPermille = 1000
+		if e != nil || l == nil || *l != pin {
+			return nil, errors.New("fixture grade differs")
+		}
+	}
+	f, _, e := openOrdinary(filepath.Join(r.Dir, "original.mp4"), streammedia.NativePairedSourceBytes)
+	if e != nil {
+		return nil, e
+	}
+	return func() { f.Close() }, nil
+}
+func (x *styledPortableHost) neutral(h *highWorkspace, d timeline2.Document, c highCaptionSummary) bool {
+	return h != nil && h.styledLinkedPilot && c.Cues == 0 && len(d.Tracks) == 2 && timeline2.PairedPilotShape(d)
+}
 func (x *styledPortableHost) profile(h *highWorkspace, d timeline2.Document, c highCaptionSummary) (string, error) {
+	if x.neutral(h, d, c) {
+		return x.linkedPortableHost.profile(h, d, c)
+	}
 	pin, e := h.captureCaptions()
 	if e != nil || pin.Summary != c || pin.Cues != 1 || len(d.Tracks) != 2 {
 		return "", errors.New("fixture caption scope")
@@ -140,6 +168,14 @@ func (x *styledPortableHost) current(h *highWorkspace) *highExportView {
 		return nil
 	}
 	v := x.last.view
+	if v.RenderProfile == streammedia.WindowsPairedFixtureProfile {
+		d, e := h.active.J.Document()
+		cp, pe := h.captureCaptions()
+		if e != nil || pe != nil || !x.neutral(h, d, cp.Summary) || len(v.LUTs) != 0 || v.Styled != nil {
+			return nil
+		}
+		return x.linkedPortableHost.current(h)
+	}
 	head, e := h.active.J.Head()
 	if e != nil || head.WorkspaceID != v.WorkspaceID || head.RevisionID != v.RevisionID || head.DocumentSHA256 != x.docHash {
 		return nil
@@ -162,6 +198,10 @@ func (x *styledPortableHost) current(h *highWorkspace) *highExportView {
 	return &v
 }
 func (x *styledPortableHost) start(h *highWorkspace, w http.ResponseWriter, req string, d timeline2.Document, c highCaptionPin) {
+	if x.neutral(h, d, c.Summary) {
+		x.linkedPortableHost.start(h, w, req, d, c)
+		return
+	}
 	if _, e := x.profile(h, d, c.Summary); e != nil {
 		fail(w, 409, "fixture styled profile refused")
 		return
@@ -243,6 +283,11 @@ func (x *styledPortableHost) serve(h *highWorkspace, w http.ResponseWriter, r *h
 	if len(ranges) > 1 || len(ranges) == 1 && strings.Contains(ranges[0], ",") {
 		h.mu.Unlock()
 		fail(w, 416, "one range required")
+		return
+	}
+	if v.RenderProfile == streammedia.WindowsPairedFixtureProfile {
+		h.mu.Unlock()
+		x.linkedPortableHost.serve(h, w, r)
 		return
 	}
 	b := x.last.bytes

@@ -132,12 +132,26 @@ type styledLinkedEditor interface {
 	// save operation; release only after protected publication or refusal.
 	pinStyledLinked(context.Context, *highWorkspace, timeline2.Document, highCaptionSummary, *timeline2.LUTEdit) (func(), error)
 }
+type styledLinkedOptionalEditor interface {
+	styledLinkedEditor
+	pinOptionalStyledLinked(context.Context, *highWorkspace, timeline2.Document, highCaptionSummary, *timeline2.LUTEdit) (func(), error)
+}
+
+const (
+	styledModeNeutral     = "neutral"
+	styledModeStyled      = "styled"
+	styledModeGradeOnly   = "grade-only-unqualified"
+	styledModeCaptionOnly = "caption-only-unqualified"
+)
+
 type styledLinkedState struct {
 	linkedRoomState
-	LUT         *timeline2.LUTEdit `json:"lut,omitempty"`
-	Intensity   int                `json:"intensity"`
-	Cue         styledLinkedCue    `json:"cue"`
-	CaptionHash string             `json:"captionHash"`
+	GradeEnabled bool               `json:"gradeEnabled"`
+	ExportMode   string             `json:"exportMode"`
+	LUT          *timeline2.LUTEdit `json:"lut,omitempty"`
+	Intensity    int                `json:"intensity"`
+	Cue          styledLinkedCue    `json:"cue"`
+	CaptionHash  string             `json:"captionHash"`
 }
 
 func (h *highWorkspace) styledLinkedStateLocked() (styledLinkedState, error) {
@@ -165,8 +179,8 @@ func (h *highWorkspace) styledLinkedStateLocked() (styledLinkedState, error) {
 		if !timeline2.PilotShape(d) || len(d.Tracks) != 0 {
 			return s, errors.New("outside empty styled linked project")
 		}
-	} else if !timeline2.StyledLinkedShape(d) {
-		return s, errors.New("outside styled linked shape")
+	} else if !timeline2.StyledLinkedOptionalShape(d) {
+		return s, errors.New("outside optional styled linked shape")
 	}
 	cp, e := h.captureCaptions()
 	if e != nil {
@@ -203,15 +217,29 @@ func (h *highWorkspace) styledLinkedStateLocked() (styledLinkedState, error) {
 		s.In, _ = timeline2.PilotOrdinal(v.Start)
 		s.End, _ = timeline2.PilotOrdinal(v.End)
 		s.Samples = (s.End - s.In) * 1600
-		s.Intensity = v.Video.LUT.IntensityPermille
-		pin := *v.Video.LUT
-		pin.IntensityPermille = 1000
-		if s.LUT == nil || pin != *s.LUT {
-			return s, errors.New("current grade selection differs")
+		if v.Video.LUT != nil {
+			s.GradeEnabled = true
+			s.Intensity = v.Video.LUT.IntensityPermille
+			pin := *v.Video.LUT
+			pin.IntensityPermille = 1000
+			if s.LUT == nil || pin != *s.LUT {
+				return s, errors.New("current grade selection differs")
+			}
 		}
-		if !s.Busy && s.Cue.ID != "" {
+		var expected string
+		switch {
+		case !s.GradeEnabled && s.Cue.ID == "":
+			s.ExportMode, expected = styledModeNeutral, streammedia.WindowsPairedFixtureProfile
+		case s.GradeEnabled && s.Cue.ID != "":
+			s.ExportMode, expected = styledModeStyled, streammedia.WindowsPairedStyledFixtureProfile
+		case s.GradeEnabled:
+			s.ExportMode = styledModeGradeOnly
+		default:
+			s.ExportMode = styledModeCaptionOnly
+		}
+		if !s.Busy && expected != "" {
 			profile, e := h.nativeDirect.profile(h, d, cp.Summary)
-			s.CanExport = e == nil && profile == streammedia.WindowsPairedStyledFixtureProfile
+			s.CanExport = e == nil && profile == expected
 		}
 	} else if cp.Cues != 0 {
 		return s, errors.New("caption without saved range")
@@ -255,8 +283,12 @@ func (h *highWorkspace) styledLinkedSaveLocked(w http.ResponseWriter, r *http.Re
 		fail(w, 409, "Exact saved caption revision required")
 		return
 	}
+	if path == "/pilot/save-look-v2" || path == "/pilot/render-neutral-v2" {
+		h.styledLinkedOptionalLocked(w, r, path, o, s)
+		return
+	}
 	if path == "/pilot/render" {
-		if !fields(o, "workspaceId", "revisionId", "captionRevisionId", "requestId") || !s.Saved || s.Cue.ID == "" || s.LUT == nil {
+		if !fields(o, "workspaceId", "revisionId", "captionRevisionId", "requestId") || !s.Saved || s.ExportMode != styledModeStyled || s.Cue.ID == "" || s.LUT == nil {
 			fail(w, 409, "Save the linked trim, grade and visible caption first")
 			return
 		}
@@ -339,7 +371,7 @@ func (h *highWorkspace) styledLinkedSaveLocked(w http.ResponseWriter, r *http.Re
 		h.styledLinkedRespond(w)
 		return
 	}
-	if path != "/pilot/caption" || !s.Saved {
+	if path != "/pilot/caption" || !s.Saved || !s.GradeEnabled {
 		fail(w, 409, "Save linked range and grade before captions")
 		return
 	}

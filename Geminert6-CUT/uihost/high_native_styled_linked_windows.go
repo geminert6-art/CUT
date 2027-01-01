@@ -66,6 +66,44 @@ func (x *windowsStyledLinkedHost) pinStyledLinked(ctx context.Context, h *highWo
 	}
 	return func() { _ = lease.Close(); l.close() }, nil
 }
+
+// The v2 source-only or explicit-grade save is permitted only in the same
+// marked styled collection. A neutral selection never opens a LUT lease;
+// the saved document carries no LUT and the caption pin must be empty.
+func (x *windowsStyledLinkedHost) pinOptionalStyledLinked(ctx context.Context, h *highWorkspace, d timeline2.Document, c highCaptionSummary, ref *timeline2.LUTEdit) (func(), error) {
+	if !h.styledLinkedPilot || !timeline2.StyledLinkedOptionalShape(d) || (ref == nil && c.Cues != 0) {
+		return nil, errors.New("outside optional styled source scope")
+	}
+	p, m, e := windowsProtectedOriginalScope(h, d, c, true)
+	if e != nil {
+		return nil, e
+	}
+	var l *windowsEffectsSelection
+	if ref != nil {
+		l, e = p.readEffectsSelection(ref)
+		if e != nil {
+			return nil, e
+		}
+	}
+	lease, e := p.assets.OpenVerifiedOriginalRenderLease(ctx, d.Sources[0].AssetID, m)
+	if e != nil {
+		l.close()
+		return nil, e
+	}
+	return func() { _ = lease.Close(); l.close() }, nil
+}
+
+// Only the exact neutral paired plan and empty saved captions may use the
+// existing qualified paired publisher. Require the styled collection marker
+// before handing anything to it; never use this as an effects failure fallback.
+func (x *windowsStyledLinkedHost) qualifiedNeutral(h *highWorkspace, d timeline2.Document, c highCaptionSummary) bool {
+	if h == nil || !h.styledLinkedPilot || c.Cues != 0 || len(d.Tracks) != 2 || !timeline2.PairedPilotShape(d) {
+		return false
+	}
+	p, _, e := windowsProtectedOriginalScope(h, d, c, true)
+	return e == nil && p != nil && p.paired && p.effects
+}
+
 func (p *windowsHighProject) admitStyledBudget(reserve int64) error {
 	if reserve < 1 || reserve > 100<<20 {
 		return errors.New("styled reservation bound")
@@ -108,6 +146,9 @@ func (x *windowsStyledLinkedHost) prepare(h *highWorkspace, d timeline2.Document
 	return p, m, l, n, nil
 }
 func (x *windowsStyledLinkedHost) profile(h *highWorkspace, d timeline2.Document, c highCaptionSummary) (string, error) {
+	if x.qualifiedNeutral(h, d, c) {
+		return x.windowsPairedHost.profile(h, d, c)
+	}
 	pin, e := h.captureCaptions()
 	if e != nil || pin.Summary != c {
 		return "", errors.New("caption snapshot differs")
@@ -120,6 +161,10 @@ func (x *windowsStyledLinkedHost) profile(h *highWorkspace, d timeline2.Document
 	return streammedia.WindowsPairedStyledFixtureProfile, nil
 }
 func (x *windowsStyledLinkedHost) start(h *highWorkspace, w http.ResponseWriter, req string, d timeline2.Document, c highCaptionPin) {
+	if x.qualifiedNeutral(h, d, c.Summary) {
+		x.windowsPairedHost.start(h, w, req, d, c)
+		return
+	}
 	p, m, l, n, e := x.prepare(h, d, c)
 	if e != nil {
 		fail(w, 409, "Protected linked grade and caption profile refused; previous output retained")
@@ -248,6 +293,17 @@ func (x *windowsStyledLinkedHost) runStyled(h *highWorkspace, j *highRender, p *
 }
 func (x *windowsStyledLinkedHost) current(h *highWorkspace) *highExportView {
 	t := x.last
+	if t != nil && t.view.RenderProfile == streammedia.WindowsPairedFixtureProfile {
+		if h == nil || h.closing || !h.styledLinkedPilot || h.active == nil || t.lut != nil || t.view.Styled != nil || len(t.view.LUTs) != 0 || !t.view.Audio {
+			return nil
+		}
+		d, e := h.active.J.Document()
+		cp, pe := h.captureCaptions()
+		if e != nil || pe != nil || !x.qualifiedNeutral(h, d, cp.Summary) {
+			return nil
+		}
+		return x.windowsDirectHost.current(h)
+	}
 	if t == nil || h.closing || !h.styledLinkedPilot || h.active == nil || h.active.Meta.ID != t.view.WorkspaceID || h.check() != nil || t.lut == nil || t.view.Styled == nil {
 		return nil
 	}

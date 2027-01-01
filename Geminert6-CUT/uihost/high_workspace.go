@@ -803,7 +803,7 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		c, e := timeline2.ParseCommand(o["command"])
-		if e != nil || c.Op == "pilot-trim-v1" || c.Op == "pilot-effects-v1" || c.Op == "paired-pilot-trim-v1" || c.Op == "paired-styled-trim-v1" || c.Op == "add-source" {
+		if e != nil || c.Op == "pilot-trim-v1" || c.Op == "pilot-effects-v1" || c.Op == "paired-pilot-trim-v1" || c.Op == "paired-styled-trim-v1" || c.Op == "paired-styled-trim-v2" || c.Op == "add-source" {
 			fail(w, 400, "Unsupported command; source receipts require verified import")
 			return
 		}
