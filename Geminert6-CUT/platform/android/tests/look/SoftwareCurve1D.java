@@ -1,6 +1,7 @@
 package org.geminert6.cut;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.regex.Pattern;
 
@@ -10,6 +11,9 @@ import java.util.regex.Pattern;
 final class SoftwareCurve1D {
     static final int LENGTH_LIMIT = 32768;
     private static final Pattern NUMBER = Pattern.compile("[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]+)?");
+    // User-selected documents use a bounded decimal exponent and exact
+    // mathematical bounds before conversion to the old qualified kernel.
+    private static final Pattern PILOT_NUMBER = Pattern.compile("[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[eE][+-]?[0-9]{1,2})?");
     private final int[][] table = new int[3][256];
     private final boolean identity;
 
@@ -32,7 +36,16 @@ final class SoftwareCurve1D {
         if(!Double.isFinite(v)||v<0||v>1)throw bad();
         return v;
     }
-    static SoftwareCurve1D parse(byte[] content)throws IOException {
+    private static BigDecimal exactDecimal(String s)throws IOException {
+        if(s.length()>24||!PILOT_NUMBER.matcher(s).matches())throw bad();
+        BigDecimal d;
+        try{d=new BigDecimal(s);}catch(NumberFormatException e){throw bad();}
+        if(d.compareTo(BigDecimal.ZERO)<0||d.compareTo(BigDecimal.ONE)>0)throw bad();
+        return d;
+    }
+    static SoftwareCurve1D parse(byte[] content)throws IOException {return parse(content,false);}
+    static SoftwareCurve1D parsePilot(byte[] content)throws IOException {return parse(content,true);}
+    private static SoftwareCurve1D parse(byte[] content,boolean exact)throws IOException {
         if(content==null||content.length<1||content.length>LENGTH_LIMIT)throw bad();
         for(byte b:content)if((b<32&&b!='\n'&&b!='\r'&&b!='\t')||b>126)throw bad();
         double[][] rows=null;
@@ -51,11 +64,20 @@ final class SoftwareCurve1D {
                 int size=Integer.parseInt(fields[1]);if(size<2||size>256)throw bad(); rows=new double[size][3];
             } else if(fields[0].equals("DOMAIN_MIN")||fields[0].equals("DOMAIN_MAX")) {
                 boolean lo=fields[0].equals("DOMAIN_MIN");if(count!=0||fields.length!=4||(lo?min:max))throw bad();
-                for(int i=1;i<4;i++)if(decimal(fields[i])!=(lo?0.0:1.0))throw bad();
+                for(int i=1;i<4;i++){
+                    if(exact){
+                        if(exactDecimal(fields[i]).compareTo(lo?BigDecimal.ZERO:BigDecimal.ONE)!=0)throw bad();
+                    }else if(decimal(fields[i])!=(lo?0.0:1.0))throw bad();
+                }
                 if(lo)min=true;else max=true;
             } else {
                 if(rows==null||count>=rows.length||fields.length!=3)throw bad();
-                for(int i=0;i<3;i++)rows[count][i]=decimal(fields[i]);count++;
+                for(int i=0;i<3;i++){
+                    if(exact)exactDecimal(fields[i]);
+                    // Preserve qualified interpolation and rounding for
+                    // admitted values; exact comparison is admission only.
+                    rows[count][i]=decimal(fields[i]);
+                }count++;
             }
         }
         if(rows==null||count!=rows.length)throw bad();

@@ -159,7 +159,7 @@ final class HighProfileVideoRenderer {
 
     static File renderCurveFixtureForQa(Context c,File source,String decoder,String encoder,
             AtomicBoolean stop,SoftwareQaFrameLook look)throws Exception {
-        if(!HighProfileQaBuild.PAIRED_LOOK_QA||look==null)throw bad("separate QA look build required");
+        if((!HighProfileQaBuild.PAIRED_LOOK_QA&&!HighProfileQaBuild.COLOR_PILOT)||look==null)throw bad("separate QA look build required");
         HighProfileClock.Rate rate=new HighProfileClock.Rate(30,1);
         HighProfileCodecs.requireSoftwareGuest(1280,720,rate);
         return renderLane(c,source,1280,720,rate,96,8,48,8_000_000,16L<<20,decoder,encoder,stop,
@@ -204,7 +204,7 @@ final class HighProfileVideoRenderer {
             long frames, long first, long end, int bitrate, long byteLimit,
             String decoderName, String encoderName, AtomicBoolean cancelled, HighProfileCodecs.Lane lane,
             SoftwareQaFrameLook look) throws Exception {
-        if(look!=null && (!HighProfileQaBuild.PAIRED_LOOK_QA||lane!=HighProfileCodecs.Lane.SOFTWARE_ONLY_EMULATOR
+        if(look!=null && ((!HighProfileQaBuild.PAIRED_LOOK_QA&&!HighProfileQaBuild.COLOR_PILOT)||lane!=HighProfileCodecs.Lane.SOFTWARE_ONLY_EMULATOR
                 ||w!=1280||h!=720||rate==null||rate.num!=30||rate.den!=1||frames!=96||first!=8||end!=48
                 ||byteLimit!=(16L<<20)||bitrate!=8_000_000))throw bad("unqualified curve fixture");
         HighProfileCodecs.validateRequest(w, h, rate, true, bitrate);

@@ -99,6 +99,8 @@ def finish_summary(path,status):
             gate["pairedOneDimensionalLookQualified"]=False;gate["passed"]=False
         if isinstance(gate,dict) and "pairedAvSoftwareQualified" in gate:
             gate["pairedAvSoftwareQualified"]=False;gate["passed"]=False
+        if isinstance(gate,dict) and "actualSystemFilesColorPilotQualified" in gate:
+            gate["actualSystemFilesColorPilotQualified"]=False;gate["passed"]=False
     temp=path.with_name(".summary-cleanup.pending")
     made=False
     try:

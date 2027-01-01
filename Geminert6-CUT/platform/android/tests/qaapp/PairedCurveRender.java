@@ -7,10 +7,9 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** Actual app-side effect recipe in the dedicated disposable build only.
- * No user UI, URI, external saved file or automatic apply. A successful returned
- * result is an app-private stage and carries both the source edit and exact look
- * identities; it is not a saved project mutation or a public deliverable. */
+/** App-side 1D effect recipe for the separate QA/Color Pilot build only.
+ * No direct URI, external saved file or automatic apply. A successful result
+ * is an app-private stage with source edit and exact look identities. */
 final class PairedCurveRender {
     private final SoftwareCurve1D curve;
     final String curveSha;
@@ -21,8 +20,8 @@ final class PairedCurveRender {
         return new String(out);
     }
     static PairedCurveRender parse(byte[] raw)throws Exception{
-        if(!HighProfileQaBuild.PAIRED_LOOK_QA||raw==null||raw.length<1||raw.length>SoftwareCurve1D.LENGTH_LIMIT)throw new IOException("Curve fixture build or byte limit");
-        byte[] sealed=raw.clone();final SoftwareCurve1D c=SoftwareCurve1D.parse(sealed);
+        if((!HighProfileQaBuild.PAIRED_LOOK_QA&&!HighProfileQaBuild.COLOR_PILOT)||raw==null||raw.length<1||raw.length>SoftwareCurve1D.LENGTH_LIMIT)throw new IOException("Curve fixture build or byte limit");
+        byte[] sealed=raw.clone();final SoftwareCurve1D c=HighProfileQaBuild.COLOR_PILOT?SoftwareCurve1D.parsePilot(sealed):SoftwareCurve1D.parse(sealed);
         return new PairedCurveRender(c,hash(sealed));
     }
     String recipeRevision(String base)throws Exception{
@@ -35,7 +34,7 @@ final class PairedCurveRender {
         return hash(("CUT/paired-rgb1d-strength/v1\n"+recipeRevision(base)+"\n"+percent+"\n"+editNonce+"\n").getBytes(StandardCharsets.US_ASCII));
     }
     Result renderEditable(Context c,HighPairProject p,String base,int percent,String nonce,AtomicBoolean stop)throws Exception {
-        if(!HighProfileQaBuild.PAIRED_LOOK_EDITOR_QA)throw new IOException("Dedicated look editing QA build required");
+        if(!HighProfileQaBuild.PAIRED_LOOK_EDITOR_QA&&!HighProfileQaBuild.COLOR_PILOT)throw new IOException("Dedicated look editing QA build required");
         String id=editableRevision(base,percent,nonce);
         SoftwareCurve1D mapped=curve.atStrength(percent);
         HighPairNative.Output media=HighPairNative.renderLookFixtureForQa(c,p,base,stop,frame->mapped.grade(frame,1280,720));

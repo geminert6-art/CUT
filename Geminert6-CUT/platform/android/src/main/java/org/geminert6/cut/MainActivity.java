@@ -75,6 +75,16 @@ public final class MainActivity extends Activity {
         Button open=button("Projects",()->showProjects());header.addView(open);root.addView(header);
         commands=new LinearLayout(this);commands.setOrientation(LinearLayout.VERTICAL);root.addView(commands);
         row(commands,button("+ Video",()->pickVideo()),button("Open .g6",()->choose(PICK_BUNDLE)),button("Save .g6",()->pack()),button("Render",()->export()));
+        if(HighProfileQaBuild.COLOR_PILOT){
+            row(commands,button("Paired Color Pilot · experimental",()->{
+                if(!ensure())return;
+                new AlertDialog.Builder(this).setTitle("Enter the separate Color Pilot?")
+                    .setMessage("This nonproduction lab is limited to the named software pipeline on API 34 x86_64 emulator. Real phones, the ordinary editor, hardware and UHD are not certified. Only one exact short paired input and explicitly chosen local Files/Downloads .cube are admitted. Original files are never replaced.")
+                    .setNegativeButton("Stay in the desk",null).setPositiveButton("Open pilot",(d,n)->{
+                        stopPreview();startActivity(new Intent().setClassName(getPackageName(),"org.geminert6.cut.LookEditorActivity"));
+                    }).show();
+            }));
+        }
         boolean wide=getResources().getConfiguration().screenWidthDp>=700;
         LinearLayout content=new LinearLayout(this);content.setOrientation(wide?LinearLayout.HORIZONTAL:LinearLayout.VERTICAL);root.addView(content,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout stage=new LinearLayout(this);stage.setOrientation(LinearLayout.VERTICAL);

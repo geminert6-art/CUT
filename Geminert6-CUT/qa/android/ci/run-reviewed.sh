@@ -28,8 +28,10 @@ export CUT_ANDROID_PAIRED_LOOK_QA=0
 export CUT_ANDROID_PAIRED_LOOK_UI_QA=0
 export CUT_ANDROID_PAIRED_CUBE3D_QA=0
 export CUT_ANDROID_PAIRED_CUBE3D_UI_QA=0
+export CUT_ANDROID_COLOR_PILOT=0
 case "$MODE" in
   r0) AGGREGATE=aggregate.py; export CUT_ANDROID_HIGH_FIXTURES=0 ;;
+  color-pilot-files) AGGREGATE=aggregate_files_pilot.py; export CUT_ANDROID_HIGH_FIXTURES=0 CUT_ANDROID_COLOR_PILOT=1 ;;
   high-profile) AGGREGATE=aggregate_high.py; export CUT_ANDROID_HIGH_FIXTURES=1 ;;
   software-only) AGGREGATE=aggregate_software.py; export CUT_ANDROID_HIGH_FIXTURES=0 ;;
   software-pair-ui) AGGREGATE=aggregate_paired_editor.py; export CUT_ANDROID_HIGH_FIXTURES=0 CUT_ANDROID_PAIRED_UI_QA=1 ;;
@@ -195,7 +197,17 @@ if [[ "$MODE" == high-profile || "$MODE" == software-only || "$MODE" == software
   private_step 'High-profile host-only clock and buffer checks' "$W/high-host.log" bash "$CUT/platform/android/tests/run-high-profile-host.sh"
 fi
 export CUT_ANDROID_WITH_TESTS=1 CUT_ANDROID_OUT="$W/build" CUT_ANDROID_TARGETS=android/arm64,android/amd64
-if [[ "$MODE" == software-pair-look-ui || "$MODE" == software-pair-cube3d-ui ]];then
+if [[ "$MODE" == color-pilot-files ]];then
+  export CUT_ANDROID_WITH_TESTS=0
+  WORKFLOW_REVIEW="$W/files-reviewed-workflow"
+  mkdir -p "$WORKFLOW_REVIEW/.github/workflows"
+  git show "$GITHUB_SHA:.github/workflows/android-native-qualification.yml" > "$WORKFLOW_REVIEW/.github/workflows/android-native-qualification.yml" 2>/dev/null || fail 'Exact reviewed Files workflow missing.'
+  private_step 'Separate real Files source and aggregate contracts' "$W/files-parser.log" env CUT_QA_WORKFLOW_SOURCE_ROOT="$WORKFLOW_REVIEW" python3 "$CUT/qa/android/test_files_pilot.py"
+  private_step 'Exact user LUT admission and typed parser checks' "$W/files-host.log" bash "$CUT/platform/android/pilot/run-host.sh"
+  private_step 'Actual separate Color Pilot APK build, no QA flag or runner' "$W/build.log" bash "$CUT/platform/android/build.sh"
+  private_step 'Standalone Files instrumentation APK build' "$W/test-build.log" bash "$CUT/platform/android/pilot/tests/build-test-apk.sh" "$W/test-build"
+  [[ -s "$W/build/CUT-Color-Pilot-android-unsigned.apk" && -s "$W/test-build/CUT-Color-Pilot-Files-qualification-unsigned.apk" && ! -e "$W/build/CUT-android-unsigned.apk" && ! -e "$W/build/CUT-android-qualification-unsigned.apk" ]] || fail 'Expected distinct pilot and test-only APKs.'
+elif [[ "$MODE" == software-pair-look-ui || "$MODE" == software-pair-cube3d-ui ]];then
   # Keep compiler/fixture output private. Preserve only one reviewed literal
   # failure-location token, even when the build fails before a guest exists.
   build_rc=0
@@ -206,14 +218,26 @@ if [[ "$MODE" == software-pair-look-ui || "$MODE" == software-pair-cube3d-ui ]];
 else
   private_step 'Actual CUT Android APK and qualification APK build' "$W/build.log" bash "$CUT/platform/android/build.sh"
 fi
-[[ -s "$W/build/CUT-android-unsigned.apk" && -s "$W/build/CUT-android-qualification-unsigned.apk" ]] || fail 'Expected two actual unsigned APK build outputs.'
+if [[ "$MODE" != color-pilot-files ]];then
+  [[ -s "$W/build/CUT-android-unsigned.apk" && -s "$W/build/CUT-android-qualification-unsigned.apk" ]] || fail 'Expected two actual unsigned APK build outputs.'
+fi
 record build passed
 
 PHASE=sign
-private_step 'Disposable matched signing and APK/ELF verification' "$W/sign.log" bash "$CI/sign-and-verify.sh" "$W/build" "$W/signed" "$W/signing.json"
+if [[ "$MODE" == color-pilot-files ]];then
+  private_step 'Disposable matched separate Color Pilot and test-only APK verification' "$W/sign.log" bash "$CUT/platform/android/pilot/tests/sign-files-pair.sh" "$W/build/CUT-Color-Pilot-android-unsigned.apk" "$W/test-build/CUT-Color-Pilot-Files-qualification-unsigned.apk" "$W/signed" "$W/signing.json"
+else
+  private_step 'Disposable matched signing and APK/ELF verification' "$W/sign.log" bash "$CI/sign-and-verify.sh" "$W/build" "$W/signed" "$W/signing.json"
+fi
 record sign passed
 PHASE=fixture-media
-private_step 'Actual embedded synthetic media frame grid/color/sample verification' "$W/fixture-media.log"   python3 "$CI/verify_fixture_media.py" --qualification-apk "$W/signed/test.apk" --out "$W/fixtures.json"
+if [[ "$MODE" == color-pilot-files ]];then
+  export CUT_FILES_FIXTURES="$W/files-fixtures" CUT_FILES_FIXTURE_REPORT="$W/files-fixture.json"
+  mkdir -m 700 "$CUT_FILES_FIXTURES"
+  private_step 'Original synthetic local documents and four independent color/clock/stereo references' "$W/fixture-media.log" python3 -B "$CUT/platform/android/pilot/tests/files_fixtures.py" generate --fixtures "$CUT_FILES_FIXTURES" --out "$CUT_FILES_FIXTURE_REPORT"
+else
+  private_step 'Actual embedded synthetic media frame grid/color/sample verification' "$W/fixture-media.log" python3 "$CI/verify_fixture_media.py" --qualification-apk "$W/signed/test.apk" --out "$W/fixtures.json"
+fi
 if [[ "$MODE" == high-profile ]];then
   private_step 'Independent actual high-profile synthetic fixture clocks and motion' "$W/high-fixture-media.log" python3 "$CI/verify_high_fixture.py" --qualification-apk "$W/signed/test.apk" --out "$W/high-fixtures.json"
 elif [[ "$MODE" == software-pair-cube3d-ui ]];then
@@ -386,7 +410,9 @@ export CUT_QA_APP="$W/signed/app.apk" CUT_QA_TEST="$W/signed/test.apk"
 CUT_QA_APP_SHA256="$(sha256sum "$CUT_QA_APP" | cut -d' ' -f1)";export CUT_QA_APP_SHA256
 CUT_QA_TEST_SHA256="$(sha256sum "$CUT_QA_TEST" | cut -d' ' -f1)";export CUT_QA_TEST_SHA256
 result=0
-if bash "$CUT/qa/android/run-emulator-gate.sh" >"$W/qualification-run.log" 2>&1;then record instrumentation passed
+GATE="$CUT/qa/android/run-emulator-gate.sh"
+if [[ "$MODE" == color-pilot-files ]];then GATE="$CUT/platform/android/pilot/tests/run-files-gate.sh";fi
+if bash "$GATE" >"$W/qualification-run.log" 2>&1;then record instrumentation passed
 else record instrumentation failed;result=1;fi
 
 PHASE=source-after

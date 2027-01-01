@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       qualification_mode:
-        description: Native qualification scope (R0 default; high-profile hardware trials; software-only media, software-ui editor or isolated software-pair AV engine and software-pair-ui editor development or isolated software-pair-look 1D grading or software-pair-look-ui editor or isolated software-pair-cube3d lattice or software-pair-cube3d-ui editable grade)
+        description: Native qualification scope (R0 default; high-profile hardware trials; software-only media, software-ui editor or isolated software-pair AV engine and software-pair-ui editor development or isolated software-pair-look 1D grading or software-pair-look-ui editor or isolated software-pair-cube3d lattice or software-pair-cube3d-ui editable grade or separate color-pilot-files actual system DocumentsUI test)
         type: choice
         required: true
         default: r0
@@ -20,10 +20,11 @@ on:
           - software-pair-look-ui
           - software-pair-cube3d
           - software-pair-cube3d-ui
+          - color-pilot-files
 permissions:
   contents: read
 concurrency:
-  group: ${{ inputs.qualification_mode == 'software-pair-cube3d-ui' && 'cut-android-native-cube3d-editor-qualification' || inputs.qualification_mode == 'software-pair-cube3d' && 'cut-android-native-cube3d-qualification' || inputs.qualification_mode == 'software-pair-look-ui' && 'cut-android-native-curve-editor-qualification' || inputs.qualification_mode == 'software-pair-look' && 'cut-android-native-curve-qualification' || inputs.qualification_mode == 'software-pair-ui' && 'cut-android-native-paired-editor-qualification' || inputs.qualification_mode == 'software-pair' && 'cut-android-native-paired-av-qualification' || 'cut-android-native-qualification' }}
+  group: ${{ inputs.qualification_mode == 'color-pilot-files' && 'cut-android-native-color-pilot-files-qualification' || inputs.qualification_mode == 'software-pair-cube3d-ui' && 'cut-android-native-cube3d-editor-qualification' || inputs.qualification_mode == 'software-pair-cube3d' && 'cut-android-native-cube3d-qualification' || inputs.qualification_mode == 'software-pair-look-ui' && 'cut-android-native-curve-editor-qualification' || inputs.qualification_mode == 'software-pair-look' && 'cut-android-native-curve-qualification' || inputs.qualification_mode == 'software-pair-ui' && 'cut-android-native-paired-editor-qualification' || inputs.qualification_mode == 'software-pair' && 'cut-android-native-paired-av-qualification' || 'cut-android-native-qualification' }}
   cancel-in-progress: true
 jobs:
   native-emulator:
@@ -49,7 +50,7 @@ jobs:
         if: always() && !cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2, reviewed prior workflow pin
         with:
-          name: ${{ inputs.qualification_mode == 'software-pair-cube3d-ui' && 'CUT-Android-software-pair-cube3d-ui-summary' || inputs.qualification_mode == 'software-pair-cube3d' && 'CUT-Android-software-pair-cube3d-summary' || inputs.qualification_mode == 'software-pair-look-ui' && 'CUT-Android-software-pair-look-ui-summary' || inputs.qualification_mode == 'software-pair-look' && 'CUT-Android-software-pair-look-summary' || inputs.qualification_mode == 'software-pair-ui' && 'CUT-Android-software-pair-ui-summary' || inputs.qualification_mode == 'high-profile' && 'CUT-Android-high-profile-summary' || inputs.qualification_mode == 'software-only' && 'CUT-Android-software-only-summary' || inputs.qualification_mode == 'software-ui' && 'CUT-Android-software-ui-summary' || inputs.qualification_mode == 'software-pair' && 'CUT-Android-software-pair-summary' || 'CUT-Android-native-emulator-summary' }}
+          name: ${{ inputs.qualification_mode == 'color-pilot-files' && 'CUT-Android-color-pilot-files-summary' || inputs.qualification_mode == 'software-pair-cube3d-ui' && 'CUT-Android-software-pair-cube3d-ui-summary' || inputs.qualification_mode == 'software-pair-cube3d' && 'CUT-Android-software-pair-cube3d-summary' || inputs.qualification_mode == 'software-pair-look-ui' && 'CUT-Android-software-pair-look-ui-summary' || inputs.qualification_mode == 'software-pair-look' && 'CUT-Android-software-pair-look-summary' || inputs.qualification_mode == 'software-pair-ui' && 'CUT-Android-software-pair-ui-summary' || inputs.qualification_mode == 'high-profile' && 'CUT-Android-high-profile-summary' || inputs.qualification_mode == 'software-only' && 'CUT-Android-software-only-summary' || inputs.qualification_mode == 'software-ui' && 'CUT-Android-software-ui-summary' || inputs.qualification_mode == 'software-pair' && 'CUT-Android-software-pair-summary' || 'CUT-Android-native-emulator-summary' }}
           path: ${{ runner.temp }}/cut-android-summary/summary.json
           if-no-files-found: error
           retention-days: 3

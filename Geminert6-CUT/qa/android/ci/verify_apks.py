@@ -185,6 +185,7 @@ def actual(bt,app,test,software_ui=False,paired_av=False,paired_ui=False,look=Fa
                     require((name in dex)==(look_ui or cube_ui),"look UI code in wrong build")
                 for name in (b"Lorg/geminert6/cut/SoftwareCube3D;",b"Lorg/geminert6/cut/Cube3DRender;"):
                     require((name in dex)==(cube3d or cube_ui),"3D grade code in wrong build")
+                require(b"Lorg/geminert6/cut/PilotCubeKind;" not in dex,"Color Pilot is not an ordinary or disposable QA build")
                 if cube_ui:
                     require(b"Lorg/geminert6/cut/LookEditorRecipe;" in dex and b"Lorg/geminert6/cut/PairedCurveRender;" not in dex
                         and b"Lorg/geminert6/cut/SoftwareCurve1D;" not in dex,"editable 3D recipe must not contain 1D fallback classes")

@@ -2,6 +2,16 @@
 # Builds actual native Java + Go APK, not a WebView wrapper. No signing,
 # installation, credentials, paid API or external download performed here.
 set -euo pipefail
+# Reject a pilot/qualification combination before touching SDK/toolchain,
+# creating an output directory, or building any synthetic fixtures.
+case "${CUT_ANDROID_COLOR_PILOT:-0}" in
+ 0) ;;
+ 1) [[ "${CUT_ANDROID_WITH_TESTS:-0}" == 0 && "${CUT_ANDROID_HIGH_FIXTURES:-0}" == 0 && "${CUT_ANDROID_SOFTWARE_UI_QA:-0}" == 0 && "${CUT_ANDROID_PAIRED_AV_QA:-0}" == 0 &&
+       "${CUT_ANDROID_PAIRED_UI_QA:-0}" == 0 && "${CUT_ANDROID_PAIRED_LOOK_QA:-0}" == 0 && "${CUT_ANDROID_PAIRED_LOOK_UI_QA:-0}" == 0 &&
+       "${CUT_ANDROID_PAIRED_CUBE3D_QA:-0}" == 0 && "${CUT_ANDROID_PAIRED_CUBE3D_UI_QA:-0}" == 0 ]] || {
+         echo 'Color Pilot cannot be combined with synthetic QA builds.' >&2;exit 1; } ;;
+ *) echo 'Unknown Color Pilot build flag.' >&2;exit 1 ;;
+esac
 # A fixed-vocabulary build location marker, emitted only for the editable
 # disposable QA lane and consumed from private logs. No command or path.
 BUILD_STAGE=setup
@@ -115,14 +125,27 @@ case "$CUBE_UI" in
     python3 "$HERE/tests/lookui/look_manifest.py" app "$HERE/src/main/AndroidManifest.xml" "$APP_MANIFEST" ;;
  *) echo 'Unknown editable 3D look QA flag.' >&2;exit 1 ;;
 esac
-printf 'package org.geminert6.cut;\nfinal class HighProfileQaBuild { static final boolean SOFTWARE_EDITOR_QA = %s; static final boolean PAIRED_AV_QA = %s; static final boolean PAIRED_EDITOR_QA = %s; static final boolean PAIRED_LOOK_QA = %s; static final boolean PAIRED_LOOK_EDITOR_QA = %s; static final boolean PAIRED_CUBE3D_QA = %s; static final boolean PAIRED_CUBE3D_EDITOR_QA = %s; }\n' "$QA_BOOL" "$PAIR_BOOL" "$PAIR_EDITOR_BOOL" "$PAIR_LOOK_BOOL" "$LOOK_UI_BOOL" "$CUBE3D_BOOL" "$CUBE_UI_BOOL" > "$work/gen/org/geminert6/cut/HighProfileQaBuild.java"
+PILOT="${CUT_ANDROID_COLOR_PILOT:-0}"
+PILOT_BOOL=false
+APP_APK_NAME=CUT-android-unsigned.apk
+case "$PILOT" in
+ 0) ;;
+ 1) [[ "${CUT_ANDROID_WITH_TESTS:-0}" == 0 && "$QA_EDITOR" == 0 && "$PAIR_QA" == 0 && "$PAIR_EDITOR" == 0 && "$PAIR_LOOK" == 0 && "$LOOK_UI" == 0 && "$CUBE3D" == 0 && "$CUBE_UI" == 0 && "${CUT_ANDROID_HIGH_FIXTURES:-0}" == 0 ]] || {
+      echo 'Color Pilot is a distinct non-QA, no-fixture, nonproduction candidate build.' >&2;exit 1; }
+    PILOT_BOOL=true;APP_APK_NAME=CUT-Color-Pilot-android-unsigned.apk;APP_MANIFEST="$work/color-pilot-manifest.xml"
+    python3 "$HERE/pilot/color_pilot_manifest.py" "$HERE/src/main/AndroidManifest.xml" "$APP_MANIFEST" ;;
+ *) echo 'Unknown Color Pilot build flag.' >&2;exit 1 ;;
+esac
+printf 'package org.geminert6.cut;\nfinal class HighProfileQaBuild { static final boolean SOFTWARE_EDITOR_QA = %s; static final boolean PAIRED_AV_QA = %s; static final boolean PAIRED_EDITOR_QA = %s; static final boolean PAIRED_LOOK_QA = %s; static final boolean PAIRED_LOOK_EDITOR_QA = %s; static final boolean PAIRED_CUBE3D_QA = %s; static final boolean PAIRED_CUBE3D_EDITOR_QA = %s; static final boolean COLOR_PILOT = %s; }\n' "$QA_BOOL" "$PAIR_BOOL" "$PAIR_EDITOR_BOOL" "$PAIR_LOOK_BOOL" "$LOOK_UI_BOOL" "$CUBE3D_BOOL" "$CUBE_UI_BOOL" "$PILOT_BOOL" > "$work/gen/org/geminert6/cut/HighProfileQaBuild.java"
 "$BT/aapt2" link -I "$ANDROID_JAR" --manifest "$APP_MANIFEST" --java "$work/gen" --min-sdk-version 28 --target-sdk-version 36 -o "$work/resources.apk" "$work/res.zip"
 mapfile -d '' java_src < <(find "$HERE/src/main/java" "$work/gen" -name '*.java' -print0)
-if [[ "$CUBE3D" == 1 || "$CUBE_UI" == 1 ]];then java_src+=("$HERE/tests/cube3d/SoftwareCube3D.java" "$HERE/tests/cube3d/Cube3DRender.java");fi
-if [[ "$PAIR_LOOK" == 1 || "$LOOK_UI" == 1 ]];then java_src+=("$HERE/tests/look/SoftwareCurve1D.java" "$HERE/tests/qaapp/PairedCurveRender.java");fi
+if [[ "$CUBE3D" == 1 || "$CUBE_UI" == 1 || "$PILOT" == 1 ]];then java_src+=("$HERE/tests/cube3d/SoftwareCube3D.java" "$HERE/tests/cube3d/Cube3DRender.java");fi
+if [[ "$PAIR_LOOK" == 1 || "$LOOK_UI" == 1 || "$PILOT" == 1 ]];then java_src+=("$HERE/tests/look/SoftwareCurve1D.java" "$HERE/tests/qaapp/PairedCurveRender.java");fi
 if [[ "$QA_EDITOR" == 1 ]];then java_src+=("$HERE/tests/qaapp/SoftwareUiFixtureProvider.java");fi
 if [[ "$PAIR_EDITOR" == 1 ]];then java_src+=("$HERE/tests/qaapp/PairEditorActivity.java" "$HERE/tests/qaapp/PairEditorFiles.java" "$HERE/tests/qaapp/PairEditorFixtureProvider.java");fi
-if [[ "$LOOK_UI" == 1 || "$CUBE_UI" == 1 ]];then java_src+=("$HERE/tests/qaapp/PairEditorFiles.java" "$HERE/tests/lookui/LookEditorActivity.java" "$HERE/tests/lookui/LookEditorStore.java" "$HERE/tests/lookui/LookEditorFixtureProvider.java");fi
+if [[ "$LOOK_UI" == 1 || "$CUBE_UI" == 1 || "$PILOT" == 1 ]];then java_src+=("$HERE/tests/qaapp/PairEditorFiles.java" "$HERE/tests/lookui/LookEditorActivity.java" "$HERE/tests/lookui/LookEditorStore.java");fi
+if [[ "$LOOK_UI" == 1 || "$CUBE_UI" == 1 ]];then java_src+=("$HERE/tests/lookui/LookEditorFixtureProvider.java");fi
+if [[ "$PILOT" == 1 ]];then java_src+=("$HERE/pilot/LookEditorRecipe.java" "$HERE/pilot/PilotCubeKind.java");fi
 if [[ "$LOOK_UI" == 1 ]];then java_src+=("$HERE/tests/lookui/LookEditorRecipe.java");fi
 if [[ "$CUBE_UI" == 1 ]];then java_src+=("$HERE/tests/cube3dui/LookEditorRecipe.java");fi
 BUILD_STAGE=app-java
@@ -143,12 +166,12 @@ with zipfile.ZipFile(work/'resources.apk') as src, zipfile.ZipFile(work/'package
                 out.writestr(name.replace('jni/','lib/',1),bridge.read(name),compress_type=zipfile.ZIP_STORED);count+=1
         if count==0:raise RuntimeError('Missing native Go libraries')
 PY
-"$BT/zipalign" -P 16 -f 4 "$work/package.apk" "$OUT/CUT-android-unsigned.apk"
-"$BT/zipalign" -c -P 16 4 "$OUT/CUT-android-unsigned.apk"
-"$BT/aapt2" dump badging "$OUT/CUT-android-unsigned.apk" > "$OUT/APK-BADGING.txt"
-"$BT/aapt2" dump permissions "$OUT/CUT-android-unsigned.apk" > "$OUT/APK-PERMISSIONS.txt"
-unzip -l "$OUT/CUT-android-unsigned.apk" > "$OUT/APK-CONTENTS.txt"
-(cd "$OUT" && sha256sum CUT-android-unsigned.apk > SHA256SUMS.txt)
+"$BT/zipalign" -P 16 -f 4 "$work/package.apk" "$OUT/$APP_APK_NAME"
+"$BT/zipalign" -c -P 16 4 "$OUT/$APP_APK_NAME"
+"$BT/aapt2" dump badging "$OUT/$APP_APK_NAME" > "$OUT/APK-BADGING.txt"
+"$BT/aapt2" dump permissions "$OUT/$APP_APK_NAME" > "$OUT/APK-PERMISSIONS.txt"
+unzip -l "$OUT/$APP_APK_NAME" > "$OUT/APK-CONTENTS.txt"
+(cd "$OUT" && sha256sum "$APP_APK_NAME" > SHA256SUMS.txt)
 if test "${CUT_ANDROID_WITH_TESTS:-0}" = 1; then
     BUILD_STAGE=base-fixtures
     CUT_ANDROID_PAIRED_AV_QA="$((PAIR_QA | PAIR_EDITOR))" "$HERE/tests/device/make-fixtures.sh" "$work/fixtures"

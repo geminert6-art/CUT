@@ -1,0 +1,94 @@
+"""Pure contracts for separate actual system Files gate; no guest or real Files."""
+from pathlib import Path
+import json,os,subprocess,sys,tempfile,unittest,xml.etree.ElementTree as ET
+from unittest.mock import patch
+CUT=Path(__file__).resolve().parents[2];ROOT=CUT.parent
+TESTS=CUT/"platform/android/pilot/tests";CI=CUT/"qa/android/ci"
+sys.path[:0]=[str(CI),str(TESTS)]
+from files_guest_summary import parse,STAGES,PREFIX
+from aggregate_files_pilot import HOST,OUTPUTS,DOCS,signing,refs,output_proof,qualified_guest,safe_trace,RUNNER,CI_PHASES,aggregate
+from cleanup_owned import finish_summary
+from verify_files_pair import test_manifest
+from files_fixtures import matches
+class FilesPilotTest(unittest.TestCase):
+    def test_actual_ui_marker_order(self):
+        rows=[PREFIX+"picker=actual-system-documentsui"]+[PREFIX+"stage="+s+" result=passed" for s in STAGES]+[PREFIX+"overall=passed","INSTRUMENTATION_CODE: -1"]
+        text="\n".join(rows);self.assertTrue(qualified_guest(parse(text,0)))
+        for bad in [rows[1:],rows[:-1],rows[:2]+rows[1:],rows[::-1],rows[:-2]+["INSTRUMENTATION_CODE: -1"],rows+["INSTRUMENTATION_FAILED: x"],[r.replace("actual-system-documentsui","synthetic-result") for r in rows]]:
+            self.assertFalse(parse("\n".join(bad),0)["passed"])
+        self.assertFalse(parse(text,1)["passed"])
+        bad=rows[:3]+[PREFIX+"stage="+STAGES[2]+" result=failed",PREFIX+"overall=failed","INSTRUMENTATION_CODE: 0"]
+        parsed=parse("\n".join(bad),0);self.assertFalse(parsed["passed"]);self.assertEqual(parsed["firstFailedStage"],STAGES[2])
+    def test_manifest_and_no_result_injection(self):
+        m=ET.parse(TESTS/"AndroidManifest.xml").getroot();a="{http://schemas.android.com/apk/res/android}"
+        self.assertEqual(m.attrib["package"],"org.geminert6.cut.colorpilot.qualification")
+        self.assertEqual([x.tag for x in m],["uses-sdk","application","instrumentation"])
+        self.assertEqual(list(m.find("application")),[])
+        self.assertEqual(m.find("instrumentation").attrib[a+"targetPackage"],"org.geminert6.cut.colorpilot")
+        src=(TESTS/"FilesQualification.java").read_text()
+        for forbidden in ("addMonitor(","new ActivityResult","setResult(","onActivityResult(","openFileDescriptor(","takePersistableUriPermission","executeShellCommand(","content://","android.permission."):
+            self.assertNotIn(forbidden,src)
+        self.assertIn("getUiAutomation()",src);self.assertIn('DOCS="com.android.documentsui"',src)
+        self.assertIn('tap(DOCS,"Downloads")',src);self.assertIn("ACTION_SET_TEXT",src)
+        self.assertIn("registerActivityLifecycleCallbacks",src)
+    def test_actual_trace_refuses_missing_or_duplicated(self):
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)/"trace";text="".join(x+"\t"+y+"\n" for x in HOST for y in ("started","passed"))
+            p.write_text(text);self.assertTrue(all(v=="passed" for v in safe_trace(p).values()))
+            p.write_text(text+"arbitrary secret path\n");self.assertTrue(all(v=="not-observed" for v in safe_trace(p).values()))
+            p.write_text(HOST[0]+"\tstarted\n"+HOST[0]+"\tfailed\n");self.assertEqual(safe_trace(p)[HOST[0]],"failed")
+    def test_independent_readback_missing_duplicate_wrong_kind(self):
+        rows={}
+        for i,(k,(kind,strength)) in enumerate(OUTPUTS.items()):
+            rows[k]={"sha256":str(i+1)*64,"frames":40,"components":3840,"stereoPairs":64000,"channels":2,"exactClock":True,"wrongStrengthAndOrdinalRejected":True,"kind":kind,"strength":strength}
+        v={"passed":True,"sourceDocumentsUnchanged":True,"outputs":rows};self.assertTrue(output_proof(v))
+        for key,wrong in (("frames",39),("components",3839),("stereoPairs",63999),("channels",1),("strength",True),("kind","bogus"),("wrongStrengthAndOrdinalRejected",False)):
+            copy=json.loads(json.dumps(v));copy["outputs"][next(iter(rows))][key]=wrong;self.assertFalse(output_proof(copy))
+        copy=json.loads(json.dumps(v));copy["outputs"].pop(next(iter(rows)));self.assertFalse(output_proof(copy))
+        copy=json.loads(json.dumps(v));copy["outputs"][list(rows)[1]]["sha256"]=rows[list(rows)[0]]["sha256"];self.assertFalse(output_proof(copy))
+        self.assertFalse(output_proof({}))
+    def test_color_oracle_tolerances(self):
+        a=bytes([100])*3840;self.assertTrue(matches(a,a));self.assertTrue(matches(a,bytes([102])*3840))
+        self.assertFalse(matches(a,bytes([103])*3840));self.assertFalse(matches(a,bytes([107])+a[1:]));self.assertFalse(matches(a,a[:-1]))
+    def test_exact_aggregate_and_cleanup_retraction(self):
+        sig={"appSha256":"a"*64,"testSha256":"b"*64,"sameDisposableSigner":True,"signatureSchemes":["v2","v3"],"privatePilotAppVerified":True,
+             "testOnlyRunner":RUNNER,"noDeclaredAppOrTestPermissions":True,"noEmbeddedFixtureProviderOrMedia":True,"appAbis":["arm64-v8a","x86_64"],"minSdk":28,"targetSdk":36}
+        self.assertTrue(signing(sig));self.assertFalse(signing({**sig,"testSha256":sig["appSha256"]}));self.assertFalse(signing({**sig,"targetSdk":True}))
+        docs={n:str(i+1)*64 for i,n in enumerate(DOCS)}
+        fixture={"passed":True,"documents":docs,"sourceProfile":{"actualDecodedProfileVerified":True,"audioChannels":2,"audioSamples":153600,"color":"bt709-limited-8bit","fps":30,"height":720,"progressive":True,"sampleRate":48000,"sha256":docs[DOCS[0]],"videoFrames":96,"width":1280},"referenceCount":4,"framesPerReference":40,"componentsPerReference":3840,"stereoPairs":64000}
+        self.assertTrue(refs(fixture));self.assertFalse(refs({**fixture,"referenceCount":3}));self.assertFalse(refs({**fixture,"stereoPairs":True}))
+        q={"passed":True,"observedStages":list(STAGES),"actualDocumentsUi":True,"firstFailedStage":None}
+        out={"passed":True,"sourceDocumentsUnchanged":True,"outputs":{n:{"sha256":str(i+5)*64,"frames":40,"components":3840,"stereoPairs":64000,"channels":2,"exactClock":True,"wrongStrengthAndOrdinalRejected":True,"kind":kind,"strength":strength} for i,(n,(kind,strength)) in enumerate(OUTPUTS.items())}}
+        ident={"androidApi":34,"mode":"color-pilot-files","appSha256":sig["appSha256"],"testSha256":sig["testSha256"],"installedAndPostApkDigestsVerified":True}
+        with tempfile.TemporaryDirectory() as d:
+            w=Path(d);(w/"qualification").mkdir();(w/"cut-android-summary").mkdir()
+            for p,value in (("signing.json",sig),("files-fixture.json",fixture),("qualification/qualification.json",q),("qualification/output-proof.json",out),("qualification/identity.json",ident)):
+                (w/p).write_text(json.dumps(value))
+            (w/"qualification/steps.tsv").write_text("".join(s+"\t"+r+"\n" for s in HOST for r in ("started","passed")))
+            (w/"results.tsv").write_text("".join(s+"\tpassed\n" for s in CI_PHASES))
+            with patch("aggregate_files_pilot.source_evidence",return_value={"sourceBytesAndModesUnchanged":True}),patch("aggregate_files_pilot.tool_evidence",return_value={"actualPinsVerified":True}),patch("aggregate_files_pilot.boot_evidence",return_value={"passed":True}):
+                good=aggregate(w,0,None);self.assertTrue(good["passed"]);self.assertFalse(aggregate(w,1,None)["passed"])
+                p=w/"qualification/qualification.json";p.write_text(json.dumps({**q,"actualDocumentsUi":False}));self.assertFalse(aggregate(w,0,None)["passed"]);p.write_text(json.dumps(q))
+                p=w/"qualification/output-proof.json";p.write_text(json.dumps({**out,"sourceDocumentsUnchanged":False}));self.assertFalse(aggregate(w,0,None)["passed"])
+                self.assertNotIn(DOCS[0],json.dumps(good));self.assertNotIn(next(iter(OUTPUTS)),json.dumps(good))
+                report=w/"cut-android-summary/summary.json";report.write_text(json.dumps(good));finish_summary(report,"failed")
+                corrected=json.loads(report.read_text());self.assertFalse(corrected["passed"]);self.assertFalse(corrected["qualification"]["actualSystemFilesColorPilotQualified"])
+    def test_workflow_explicit_mode_and_private_runner(self):
+        template=(CI/"android-emulator-workflow.reviewed.yml").read_text()
+        base=Path(os.environ.get("CUT_QA_WORKFLOW_SOURCE_ROOT",str(ROOT)))
+        actual=base/".github/workflows/android-native-qualification.yml"
+        self.assertTrue(actual.is_file());self.assertEqual(actual.read_text(),template)
+        for token in ("default: r0","- color-pilot-files","CUT-Android-color-pilot-files-summary","github.actor == github.repository_owner","github.event.repository.private == false","runs-on: ubuntu-24.04","persist-credentials: false"):
+            self.assertIn(token,template)
+        for forbidden in ("  push:","  pull_request:","self-hosted"):self.assertNotIn(forbidden,template)
+        run=(CI/"run-reviewed.sh").read_text();self.assertIn("color-pilot-files) AGGREGATE=aggregate_files_pilot.py",run);self.assertIn('export CUT_ANDROID_WITH_TESTS=0',run)
+        gate=(TESTS/"run-files-gate.sh").read_text()
+        for wanted in ("emulator-5584","tcp:localhost:5038","github-hosted","/sdcard/Download/CUT-Pilot-QA","pm list packages -s com.android.documentsui","installed_sha","output-proof.json"):
+            self.assertIn(wanted,gate)
+        for forbidden in ("adb connect","pm grant","run-as","content insert","adb uninstall","install -r","shell rm -rf","ACTION_GET_CONTENT"):
+            self.assertNotIn(forbidden,gate)
+        # Wrong/missing hosted scope must never create report or use adb.
+        with tempfile.TemporaryDirectory() as d:
+            r=Path(d)/"qualification";p=subprocess.run(["bash",str(TESTS/"run-files-gate.sh")],cwd=d,env={"PATH":os.environ["PATH"],"CUT_QA_REPORT":str(r)},capture_output=True,timeout=5)
+            self.assertNotEqual(p.returncode,0);self.assertFalse(r.exists())
+if __name__=="__main__":unittest.main()

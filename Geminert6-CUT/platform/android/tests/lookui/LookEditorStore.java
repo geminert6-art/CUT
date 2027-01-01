@@ -1,7 +1,11 @@
 package org.geminert6.cut;
 
 import android.content.*;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ProviderInfo;
 import android.net.Uri;
+import android.provider.DocumentsContract;
 import android.os.*;
 import android.system.*;
 import android.util.AtomicFile;
@@ -15,14 +19,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Private, revision-bound typed grading for the dedicated QA activity. */
 final class LookEditorStore {
-    static final String AREA=HighProfileQaBuild.PAIRED_CUBE3D_EDITOR_QA?"CUT-cube3d-editor-software-qa":"CUT-look-editor-software-qa",
-        PREFS=HighProfileQaBuild.PAIRED_CUBE3D_EDITOR_QA?"CUT-cube3d-editor-index":"CUT-look-editor-index",ID=PairEditorFiles.UUID;
+    static final String AREA=HighProfileQaBuild.COLOR_PILOT?"CUT-color-pilot-private":HighProfileQaBuild.PAIRED_CUBE3D_EDITOR_QA?"CUT-cube3d-editor-software-qa":"CUT-look-editor-software-qa",
+        PREFS=HighProfileQaBuild.COLOR_PILOT?"CUT-color-pilot-index":HighProfileQaBuild.PAIRED_CUBE3D_EDITOR_QA?"CUT-cube3d-editor-index":"CUT-look-editor-index",ID=PairEditorFiles.UUID;
     private static final int JSON_CAP=LookEditorRecipe.JSON_LIMIT;
     // All instances share one private state lock, including same-process reopen/test clients.
     private static final Object STATE_LOCK=new Object();
     final Context context;final File root,area;final HighPairStore store;
     LookEditorStore(Context c)throws Exception{
-        need(HighProfileQaBuild.PAIRED_LOOK_EDITOR_QA);HighProfileCodecs.requireSoftwareGuest(1280,720,new HighProfileClock.Rate(30,1));context=c;
+        need(HighProfileQaBuild.PAIRED_LOOK_EDITOR_QA||HighProfileQaBuild.COLOR_PILOT);HighProfileCodecs.requireSoftwareGuest(1280,720,new HighProfileClock.Rate(30,1));context=c;
         root=c.getNoBackupFilesDir().getCanonicalFile();area=new File(root,AREA);store=Cutnative.openHighPairStore(area.getPath());
     }
     private static IOException bad(){return new IOException("Grade or paired source changed; no destination was opened.");}
@@ -52,7 +56,28 @@ final class LookEditorStore {
         JSONObject s=new JSONObject(p.state());need(s.getLong("frames")==96&&s.getLong("first")==8&&s.getLong("end")==48&&s.getLong("outputFrames")==40&&s.getLong("outputSamples")==64000);
         p.files(s.getString("revision"));return s;
     }
+    /** The pilot accepts only an explicitly returned local document grant from
+     * the platform Files/Downloads providers, not arbitrary content providers,
+     * tree URIs, persistable grants, or synthetic QA authorities. The provider
+     * still must offer the same stable regular seekable descriptor below. */
+    private void requirePilotDocument(Uri uri,boolean write)throws IOException{
+        if(!HighProfileQaBuild.COLOR_PILOT)return;
+        if(uri==null||!"content".equals(uri.getScheme())||uri.getFragment()!=null||uri.getQuery()!=null||DocumentsContract.isTreeUri(uri)
+            ||!DocumentsContract.isDocumentUri(context,uri))
+            throw new IOException("Color Pilot needs an authorized local Files or Downloads document.");
+        String authority=uri.getAuthority();
+        if(!"com.android.externalstorage.documents".equals(authority)&&!"com.android.providers.downloads.documents".equals(authority))
+            throw new IOException("Only local Android Files and Downloads document providers are supported in this pilot.");
+        ProviderInfo provider=context.getPackageManager().resolveContentProvider(authority,0);
+        if(provider==null||provider.applicationInfo==null||!provider.enabled||!provider.applicationInfo.enabled
+                ||(provider.applicationInfo.flags&(ApplicationInfo.FLAG_SYSTEM|ApplicationInfo.FLAG_UPDATED_SYSTEM_APP))==0)
+            throw new IOException("Local platform document provider could not be verified.");
+        int access=Intent.FLAG_GRANT_READ_URI_PERMISSION|(write?Intent.FLAG_GRANT_WRITE_URI_PERMISSION:0);
+        if(context.checkUriPermission(uri,android.os.Process.myPid(),android.os.Process.myUid(),access)!=PackageManager.PERMISSION_GRANTED)
+            throw new IOException("Choose the file again in Android Files to authorize this operation.");
+    }
     HighPairProject importSource(Uri uri,AtomicBoolean stop,CancellationSignal sig)throws Exception{
+        requirePilotDocument(uri,false);
         need(current()==null&&read("grade.json")==null&&receipt()==null);
         HighPairStage stage=store.makeStage();try{
             need("content".equals(uri.getScheme()));
@@ -70,6 +95,7 @@ final class LookEditorStore {
         }finally{stage.discard();}
     }
     byte[] selectCurve(Uri uri,AtomicBoolean stop,CancellationSignal sig)throws Exception{
+        requirePilotDocument(uri,false);
         need("content".equals(uri.getScheme()));ContentResolver cr=context.getContentResolver();
         try(ParcelFileDescriptor fd=cr.openFileDescriptor(uri,"r",sig)){
             need(fd!=null);FileDescriptor d=fd.getFileDescriptor();StructStat before=Os.fstat(d);
@@ -138,6 +164,7 @@ final class LookEditorStore {
     }
     void publish(HighPairProject p,JSONObject r,Uri dst,AtomicBoolean stop,CancellationSignal sig)throws Exception{
         synchronized(STATE_LOCK){
+        requirePilotDocument(dst,true);
         JSONObject saved=receipt();need(saved!=null&&saved.toString().equals(r.toString()));verify(p,saved,stop);
         PairEditorFiles.copyVerified(context.getContentResolver(),dst,root,p,pair(r),stop,sig);
         verify(p,saved,stop);clear(saved);

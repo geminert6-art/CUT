@@ -10,7 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * different immutable grade domain. Reuses the qualified 3D typed core. */
 final class LookEditorRecipe {
     static final int BYTE_LIMIT=SoftwareCube3D.BYTE_LIMIT,ENCODED_LIMIT=4*((BYTE_LIMIT+2)/3),JSON_LIMIT=ENCODED_LIMIT+4096;
-    final String curveSha;
+    final String kind="3D",curveSha;
     private final byte[] raw;
     private LookEditorRecipe(byte[] bytes,String digest){raw=bytes;curveSha=digest;}
     static LookEditorRecipe parse(byte[] content)throws Exception{

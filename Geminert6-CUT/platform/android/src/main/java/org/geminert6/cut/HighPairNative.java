@@ -22,9 +22,9 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** Private paired V2 engine, separately enabled ONLY in the paired test build.
- * No Activity, Intent, content provider or public preset invokes this. The
- * hardware lane and existing silent qualification still reject audio sources. */
+/** Private paired V2 engine, enabled only in its separate qualification builds
+ * or the explicitly opted-in nonproduction Color Pilot. The same bounded
+ * API34 x86_64 named software guard applies; ordinary and hardware paths remain separate. */
 final class HighPairNative {
     static final int W=1280,H=720,FPS=30;
     static final long LIMIT=96L<<20, MAX=96, RESERVE=384L<<20;
@@ -33,7 +33,7 @@ final class HighPairNative {
     static void need(boolean v)throws IOException{if(!v)throw bad();}
     private static HighProfileClock.Rate rate()throws IOException{return new HighProfileClock.Rate(FPS,1);}
     private static void guard(Context c,AtomicBoolean stop)throws Exception{
-        need(HighProfileQaBuild.PAIRED_AV_QA);
+        need(HighProfileQaBuild.PAIRED_AV_QA||HighProfileQaBuild.COLOR_PILOT);
         HighProfileCodecs.requireSoftwareGuest(W,H,rate());
         HighProfileCodecs.checkJob(c,stop,RESERVE,0,LIMIT);
     }
@@ -164,7 +164,7 @@ final class HighPairNative {
     }
     static Output renderLookFixtureForQa(Context c,HighPairProject project,String expected,AtomicBoolean stop,
             HighProfileVideoRenderer.SoftwareQaFrameLook look)throws Exception {
-        need(HighProfileQaBuild.PAIRED_LOOK_QA && look!=null);
+        need((HighProfileQaBuild.PAIRED_LOOK_QA||HighProfileQaBuild.COLOR_PILOT) && look!=null);
         return renderPrivate(c,project,expected,stop,look);
     }
     private static Output renderPrivate(Context c,HighPairProject project,String expected,AtomicBoolean stop,
@@ -182,7 +182,7 @@ final class HighPairNative {
             long all=st.getLong("frames"),first=st.getLong("first"),end=st.getLong("end"),frames=st.getLong("outputFrames"),samples=st.getLong("outputSamples");
             need(all>=1&&all<=MAX&&first>=0&&first<end&&end<=all&&frames==end-first&&samples==frames*1600
                     &&st.getLong("firstSample")==first*1600&&st.getLong("endSample")==end*1600);
-            if(look!=null)need(HighProfileQaBuild.PAIRED_LOOK_QA&&all==96&&first==8&&end==48&&frames==40&&samples==64000);
+            if(look!=null)need((HighProfileQaBuild.PAIRED_LOOK_QA||HighProfileQaBuild.COLOR_PILOT)&&all==96&&first==8&&end==48&&frames==40&&samples==64000);
             String ad;
             try(HighProfileVideoRenderer.OwnedFd original=HighProfileVideoRenderer.OwnedFd.open(root,new File(paths.getString("Original")),false);
                 HighProfileVideoRenderer.OwnedFd lease=HighProfileVideoRenderer.OwnedFd.open(root,pcm,false)){

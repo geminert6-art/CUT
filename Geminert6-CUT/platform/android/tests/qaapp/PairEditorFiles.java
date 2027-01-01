@@ -75,7 +75,7 @@ final class PairEditorFiles {
         JSONObject j=describe(p,o);
         need(verify(root,p,j,stop).equals(o.file)&&read(store)==null);AtomicFile a=receipt(store);
         FileOutputStream out=a.startWrite();try{out.write(j.toString().getBytes(StandardCharsets.UTF_8));NativeMedia.check(stop);a.finishWrite(out);out=null;}finally{if(out!=null)a.failWrite(out);}
-        if(STOP_AT_COMMITTED_BOUNDARY_FOR_QA.getAndSet(false))stop.set(true);
+        if(HighProfileQaBuild.PAIRED_EDITOR_QA&&STOP_AT_COMMITTED_BOUNDARY_FOR_QA.getAndSet(false))stop.set(true);
         // Cancellation after finishWrite cannot undo an atomic commit. Finish
         // the bounded readback without the job's cancel flag. Closing the Activity
         // doesn't interrupt this single serialized worker either.

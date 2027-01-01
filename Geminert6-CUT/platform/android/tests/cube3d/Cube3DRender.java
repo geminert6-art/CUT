@@ -7,7 +7,8 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** Distinct QA-only typed 3D recipe. Still no source/UI permission or public render route. */
+/** Typed 3D recipe for the distinct qualification/Color Pilot lanes.
+ * No direct permission, external destination or ordinary render route. */
 final class Cube3DRender {
     private final SoftwareCube3D cube;
     final String cubeSha;
@@ -19,7 +20,7 @@ final class Cube3DRender {
         return new String(out);
     }
     static Cube3DRender parse(byte[] content,int strength)throws Exception{
-        if(!HighProfileQaBuild.PAIRED_CUBE3D_QA||content==null||content.length<1||content.length>SoftwareCube3D.BYTE_LIMIT||strength!=0&&strength!=50&&strength!=100)
+        if((!HighProfileQaBuild.PAIRED_CUBE3D_QA&&!HighProfileQaBuild.COLOR_PILOT)||content==null||content.length<1||content.length>SoftwareCube3D.BYTE_LIMIT||strength!=0&&strength!=50&&strength!=100)
             throw new IOException("Separate 3D QA fixture and typed strength required");
         byte[] stable=content.clone();return new Cube3DRender(SoftwareCube3D.parse(stable),sha(stable),strength);
     }
@@ -33,7 +34,7 @@ final class Cube3DRender {
         Result(HighPairNative.Output media,String recipe,String hash,int n){this.media=media;this.recipe=recipe;cubeSha=hash;strength=n;}
     }
     Result render(Context c,HighPairProject p,String sourceRevision,AtomicBoolean stop)throws Exception{
-        if(!HighProfileQaBuild.PAIRED_CUBE3D_QA)throw new IOException("Separate 3D QA fixture build required");
+        if(!HighProfileQaBuild.PAIRED_CUBE3D_QA&&!HighProfileQaBuild.COLOR_PILOT)throw new IOException("Separate 3D QA fixture build required");
         String recipe=recipe(sourceRevision);
         HighPairNative.Output out=HighPairNative.renderLookFixtureForQa(c,p,sourceRevision,stop,packed->cube.grade(packed,1280,720,strength));
         return new Result(out,recipe,cubeSha,strength);
