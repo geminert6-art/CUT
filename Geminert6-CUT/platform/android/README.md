@@ -1,6 +1,6 @@
 # CUT / Android native qualification preview
 
-This is a separate native Android implementation of CUT's shared portable timeline and G6 project format, not a WebView or a hosted service. **Engineering preview, not device-qualified.** Compilation and host-only contracts were tested; actual native launch, storage, codec and picker behavior are not yet verified. Android SELinux and filesystem behavior of the shared journal's no-clobber publication has not yet been observed for CUT.
+This is a separate native Android implementation of CUT's shared portable timeline and G6 project format, not a WebView or a hosted service. **Engineering preview, not device-qualified.** The ordinary app's installed-device acceptance is separate from the qualified **Color Pilot** (`org.geminert6.cut.colorpilot`). The pilot passed actual system Files, playback and independently checked 1D/3D LUT exports using a disposable API 34 x86_64 software emulator at [run 53173046612](https://github.com/geminert6-art/CUT/actions/runs/53173046612) and [automatic run 53177876714](https://github.com/geminert6-art/CUT/actions/runs/53177876714). Those results do not certify the ordinary multi-clip app, ARM64 physical devices, hardware-codec acceleration or UHD. Ordinary app launch, data recovery and native-device acceptance remain separate gates.
 
 ## Native desk
 

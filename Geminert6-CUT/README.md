@@ -1,6 +1,6 @@
 # CUT — portable timeline reference core
 
-A private engineering checkpoint for the Geminert6 creative ecosystem. It implements the editing algebra and a development conformance CLI. **It is not yet a video-editor application, a shipping export engine, or a Windows/Android/macOS/iOS release.** There is no GUI, installed native media adapter, distribution package, signing, or cloud service in this checkpoint.
+This document describes the original portable timeline reference core and development conformance CLI for the Geminert6 creative ecosystem, not the full scope of the surrounding CUT repository. The core itself is not a shipping export engine or an operating-system release. The wider development tree includes experimental desktop and Android editing interfaces, packaging and narrowly qualified media paths; see the [repository qualification status](../README.md). No production or physical-device release is certified.
 
 ## What works
 

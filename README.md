@@ -6,6 +6,12 @@ CUT aims to make precise, non-destructive video editing approachable without req
 
 > Development source and qualification previews only. This is not a production release or certified physical-device build. The application never silently fabricates media or replaces missing originals. An individual successful build is not native runtime evidence.
 
+## Current qualification evidence (qualification branch)
+
+- Hosted Windows protected native core and restricted Styled Linked Room passed the caption, LUT, paired-audio/stereo and regression gates at [run 53163664194](https://github.com/geminert6-art/CUT/actions/runs/53163664194). This is not an installed standard-user or physical-hardware test.
+- The separate Android **Color Pilot** passed real system Files selection/save, original and verified-output review, and independent 1D/3D LUT exports at 50%/100% at [run 53173046612](https://github.com/geminert6-art/CUT/actions/runs/53173046612). The branch-only automatic [run 53177876714](https://github.com/geminert6-art/CUT/actions/runs/53177876714) repeated those exact mandatory gates successfully. The profile is bounded paired 720p30 on a disposable API 34 x86_64 software emulator; this does not certify the ordinary Android app, a physical phone, hardware acceleration, UHD or long exports. See [Color Pilot qualification](Geminert6-CUT/qa/android/COLOR-PILOT.md).
+- Automatic free qualification uses explicit reviewed per-lane request markers on the dedicated qualification branch only; the main branch and existing manual choices are unchanged. See [reviewed auto CI](Geminert6-CUT/qa/ci/REVIEWED-AUTO.md).
+
 ## Current development scope
 
 - Desktop local editor: real selected-media preview, ripple-ordered clips, trim, split, reorder, insert/remove, original audio gain/mute, local revision journal, undo/redo and export. The supported development export profile is 1280×720, 30 fps Rec.709 SDR H.264/AAC MP4. Explicit preparation can convert supported local media, preserving original bytes. The reference desktop host bounds originals to ten minutes/256 MiB, rendered sequences to five minutes/64 clips; broader codec/profiles are not claimed.
