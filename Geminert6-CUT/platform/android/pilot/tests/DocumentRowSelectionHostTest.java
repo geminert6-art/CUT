@@ -43,6 +43,21 @@ public final class DocumentRowSelectionHostTest {
         check(one,Collections.singletonList(m(null,breadcrumb,true,null)),DocumentRowSelection.State.NONE,null);
         check(one,Collections.singletonList(m(secondList,distinct,true,null)),DocumentRowSelection.State.NONE,null);
         check(Collections.emptyList(),Collections.singletonList(m(l,row,true,null)),DocumentRowSelection.State.NONE,null);
-        System.out.println("11 same identity, distinct rows/windows/lists/action, missing and out-of-list document selection contracts passed.");
+        // Sidebar root selection is the same structural identity policy,
+        // with only direct clickable root rows supplied, no descendant action.
+        Node sidebar=new Node(1,10,"roots_list"),sidebarCopy=new Node(1,10,"roots_list");
+        Node down=new Node(1,11,"Downloads"),downCopy=new Node(1,11,"Downloads");
+        Node dirList=new Node(1,12,"dir_list"),dirDownloads=new Node(1,13,"Downloads");
+        Node otherRoot=new Node(1,14,"Downloads"),icon=new Node(1,15,"action icon");
+        List<Node> side=Collections.singletonList(sidebar);
+        check(Arrays.asList(sidebar,sidebarCopy),Arrays.asList(m(sidebar,down,true,null),m(sidebarCopy,downCopy,true,null),m(dirList,dirDownloads,true,null)),
+            DocumentRowSelection.State.UNIQUE,down);
+        check(side,Collections.singletonList(m(dirList,dirDownloads,true,null)),DocumentRowSelection.State.NONE,null);
+        check(side,Arrays.asList(m(sidebar,down,true,null),m(sidebar,otherRoot,true,null)),DocumentRowSelection.State.AMBIGUOUS,null);
+        check(side,Arrays.asList(m(sidebar,down,true,null),m(sidebar,new Node(2,11,"Downloads"),true,null)),DocumentRowSelection.State.AMBIGUOUS,null);
+        // The actual direct row is authoritative, never the accessory.
+        check(side,Collections.singletonList(m(sidebar,down,true,icon)),DocumentRowSelection.State.UNIQUE,down);
+        check(side,Collections.singletonList(m(sidebar,down,false,null)),DocumentRowSelection.State.NOT_ACTIONABLE,null);
+        System.out.println("17 exact document/sidebar identities, distinct rows/windows/lists/actions and missing or out-of-list selection contracts passed.");
     }
 }

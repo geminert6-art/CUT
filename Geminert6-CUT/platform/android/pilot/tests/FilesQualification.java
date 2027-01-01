@@ -29,6 +29,9 @@ public final class FilesQualification extends Instrumentation {
     // AOSP DocumentsUI keeps actual document rows in DirectoryFragment's
     // dir_list, separate from the same-named navigation breadcrumb/drawer.
     private static final String DIRECTORY_LIST=DOCS+":id/dir_list";
+    // Only the actual sidebar list owns a storage-root row. The current
+    // directory breadcrumb/title may also say "Downloads".
+    private static final String ROOTS_LIST=DOCS+":id/roots_list";
     private static final String[] PHASES={"opt-in","actual-chooser-cancel","local-source","wrong-kind-refused","nonunit-refused",
         "1d-half-save","1d-full-save","3d-half-save","3d-full-save","desk-reopen","cleanup"};
     private Activity desk,lab;private volatile Activity openedLab;
@@ -278,11 +281,101 @@ public final class FilesQualification extends Instrumentation {
         if(result==PickerCancellation.Result.EXHAUSTED)throw new ProbeFailure("cancel-exhausted");
         need(result==PickerCancellation.Result.RETURNED&&pkg(TARGET));
     }
+    /** Observe and activate only the actual Downloads sidebar row, never the
+     * directory title, breadcrumb, adjacent root, or an arbitrary ancestor.
+     * Every attempt obtains a new actual active-window accessibility tree. */
+    private RootNavigation.Observation rootAttempt(int expectedWindow)throws Exception{
+        AccessibilityNodeInfo root=ui.getRootInActiveWindow();
+        if(root==null)return RootNavigation.Observation.WINDOW_CHANGED;
+        List<AccessibilityNodeInfo> owned=new ArrayList<>();
+        try{
+            if(!equal(root.getPackageName(),DOCS)||root.getWindowId()!=expectedWindow)return RootNavigation.Observation.WINDOW_CHANGED;
+            List<AccessibilityNodeInfo> reported=root.findAccessibilityNodeInfosByViewId(ROOTS_LIST);
+            List<AccessibilityNodeInfo> lists=new ArrayList<>();
+            if(reported!=null){
+                owned.addAll(reported);if(reported.size()>8)throw new ProbeFailure("tree-bound");
+                for(AccessibilityNodeInfo n:reported)if(shownLocal(n)&&equal(n.getViewIdResourceName(),ROOTS_LIST)){
+                    if(n.getWindowId()!=root.getWindowId())return RootNavigation.Observation.LIST_AMBIGUOUS;
+                    lists.add(n);
+                }
+            }
+            DocumentRowSelection.Result<AccessibilityNodeInfo> sidebar=DocumentRowSelection.uniqueIdentity(lists,FilesQualification::sameNode);
+            if(sidebar.state==DocumentRowSelection.State.AMBIGUOUS)return RootNavigation.Observation.LIST_AMBIGUOUS;
+            if(sidebar.state!=DocumentRowSelection.State.UNIQUE)return RootNavigation.Observation.LIST_MISSING;
+            AccessibilityNodeInfo list=sidebar.target;if(list.getChildCount()>100)throw new ProbeFailure("tree-bound");
+            List<DocumentRowSelection.Match<AccessibilityNodeInfo>> rows=new ArrayList<>();
+            for(int i=0;i<list.getChildCount();i++){
+                AccessibilityNodeInfo row=list.getChild(i);if(row==null)continue;owned.add(row);
+                if(!equal(row.getPackageName(),DOCS)||!row.isVisibleToUser())continue;
+                List<AccessibilityNodeInfo> labels=new ArrayList<>();
+                try{collect(row,DOCS,new String[]{"Downloads"},false,labels,0);}finally{owned.addAll(labels);}
+                for(AccessibilityNodeInfo label:labels){
+                    if(row.getWindowId()!=root.getWindowId()||label.getWindowId()!=root.getWindowId())
+                        return RootNavigation.Observation.ROW_AMBIGUOUS;
+                    // AOSP RootsFragment attaches an item listener to its
+                    // ListView. Only the row itself is the intended root action;
+                    // never climb outside it or click a descendant action icon.
+                    rows.add(new DocumentRowSelection.Match<>(list,row,actionable(row),null));
+                    if(rows.size()>100)throw new ProbeFailure("tree-bound");
+                }
+            }
+            DocumentRowSelection.Result<AccessibilityNodeInfo> selected=DocumentRowSelection.select(lists,rows,FilesQualification::sameNode);
+            if(selected.state==DocumentRowSelection.State.AMBIGUOUS)return RootNavigation.Observation.ROW_AMBIGUOUS;
+            if(selected.state==DocumentRowSelection.State.NONE)return RootNavigation.Observation.ROW_MISSING;
+            if(selected.state!=DocumentRowSelection.State.UNIQUE||!actionable(selected.target))return RootNavigation.Observation.NOT_ACTIONABLE;
+            // If the window has changed, refuse. A recreated same-window
+            // tree may only be reacquired from scratch on a bounded retry.
+            AccessibilityNodeInfo live=ui.getRootInActiveWindow();
+            if(live==null)return RootNavigation.Observation.WINDOW_CHANGED;
+            try{
+                if(!equal(live.getPackageName(),DOCS)||live.getWindowId()!=root.getWindowId())return RootNavigation.Observation.WINDOW_CHANGED;
+                if(!sameNode(root,live))return RootNavigation.Observation.STALE;
+                return selected.target.performAction(AccessibilityNodeInfo.ACTION_CLICK)?
+                    RootNavigation.Observation.CLICKED:RootNavigation.Observation.CLICK_REFUSED;
+            }finally{if(live!=root){live.recycle();}}
+        }finally{
+            java.util.Set<AccessibilityNodeInfo> recycled=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+            for(AccessibilityNodeInfo n:owned)if(n!=null&&n!=root&&recycled.add(n))n.recycle();
+            root.recycle();
+        }
+    }
+    private void downloadsRoot()throws Exception{
+        AccessibilityNodeInfo active=ui.getRootInActiveWindow();
+        if(active==null)throw new ProbeFailure("root-window-changed");
+        final int expectedWindow;
+        try{
+            if(!equal(active.getPackageName(),DOCS))throw new ProbeFailure("root-window-changed");
+            expectedWindow=active.getWindowId();
+        }finally{active.recycle();}
+        long end=SystemClock.elapsedRealtime()+15000;
+        RootNavigation.Observation result=RootNavigation.select(new RootNavigation.Driver(){
+            public RootNavigation.Observation observeAndClick()throws Exception{return rootAttempt(expectedWindow);}
+            public boolean waitForReobserve(){
+                if(SystemClock.elapsedRealtime()>=end)return false;
+                SystemClock.sleep(250);waitForIdleSync();
+                return SystemClock.elapsedRealtime()<end;
+            }
+        });
+        // A refused action or a disappearing drawer is never success. The
+        // subsequent actual fixture row, grant and independent readback remain mandatory.
+        switch(result){
+            case CLICKED:return;
+            case LIST_MISSING:throw new ProbeFailure("root-list-not-observed");
+            case ROW_MISSING:throw new ProbeFailure("root-row-not-observed");
+            case LIST_AMBIGUOUS:throw new ProbeFailure("ambiguous-root-list");
+            case ROW_AMBIGUOUS:throw new ProbeFailure("ambiguous-root-row");
+            case NOT_ACTIONABLE:throw new ProbeFailure("root-row-not-actionable");
+            case STALE:throw new ProbeFailure("root-stale-window");
+            case CLICK_REFUSED:throw new ProbeFailure("root-click-refused");
+            case WINDOW_CHANGED:throw new ProbeFailure("root-window-changed");
+            default:throw new AssertionError("root navigation contract");
+        }
+    }
     private void folder()throws Exception{
         step="picker-open";await(()->pkg(DOCS),15000);need(pkg(DOCS));
         // Always navigate to the explicit local root. No recent/cloud search,
         // URI construction, provider bypass or alternative package.
-        step="picker-drawer";tap(DOCS,"Show roots");step="picker-root";tap(DOCS,"Downloads");step="picker-folder";documentTap(FOLDER);
+        step="picker-drawer";tap(DOCS,"Show roots");step="picker-root";downloadsRoot();step="picker-folder";documentTap(FOLDER);
     }
     private void open(String tag,String member)throws Exception{
         step="picker-button";button(lab,tag,false);step="picker-open";await(()->pkg(DOCS),15000);

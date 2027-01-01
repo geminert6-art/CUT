@@ -128,6 +128,12 @@ class FilesPilotTest(unittest.TestCase):
             log=prefix+[PREFIX+"stage=1d-half-save result=failed",PREFIX+"failure stage=1d-half-save step="+step+" reason="+reason+" status=recovered-output window=documentsui",PREFIX+"overall=failed","INSTRUMENTATION_CODE: 0"]
             result=parse("\n".join(log),0);self.assertFalse(result["passed"]);self.assertEqual(result["failureDiagnostic"]["step"],step);self.assertEqual(result["failureDiagnostic"]["reason"],reason)
 
+    def test_root_failure_categories_are_not_success(self):
+        prefix=[PREFIX+"picker=actual-system-documentsui"]+[PREFIX+"stage="+s+" result=passed" for s in STAGES[:STAGES.index("1d-full-save")]]
+        for reason in ("root-list-not-observed","root-row-not-observed","ambiguous-root-list","ambiguous-root-row","root-row-not-actionable","root-stale-window","root-click-refused","root-window-changed"):
+            rows=prefix+[PREFIX+"stage=1d-full-save result=failed",PREFIX+"failure stage=1d-full-save step=picker-root reason="+reason+" status=output-saved window=documentsui",PREFIX+"overall=failed","INSTRUMENTATION_CODE: 0"]
+            result=parse("\n".join(rows),0)
+            self.assertFalse(result["passed"]);self.assertEqual(result["failureDiagnostic"]["reason"],reason)
     def test_diagnostic_vocab_matches_fixed_guest_source(self):
         import re
         src=(TESTS/"FilesQualification.java").read_text()
@@ -149,7 +155,22 @@ class FilesPilotTest(unittest.TestCase):
         for forbidden in ("addMonitor(","new ActivityResult","setResult(","onActivityResult(","openFileDescriptor(","takePersistableUriPermission","executeShellCommand(","content://","android.permission."):
             self.assertNotIn(forbidden,src)
         self.assertIn("getUiAutomation()",src);self.assertIn('DOCS="com.android.documentsui"',src)
-        self.assertIn('tap(DOCS,"Downloads")',src);self.assertIn("ACTION_SET_TEXT",src)
+        self.assertIn('step="picker-root";downloadsRoot()',src);self.assertIn("ACTION_SET_TEXT",src)
+        self.assertNotIn('tap(DOCS,"Downloads")',src)
+        self.assertIn('ROOTS_LIST=DOCS+":id/roots_list"',src)
+        root=src[src.index("private RootNavigation.Observation rootAttempt(int expectedWindow)"):src.index("private void folder()")]
+        self.assertIn("findAccessibilityNodeInfosByViewId(ROOTS_LIST)",root)
+        self.assertIn('collect(row,DOCS,new String[]{"Downloads"},false,labels,0)',root)
+        self.assertIn("new DocumentRowSelection.Match<>(list,row,actionable(row),null)",root)
+        self.assertIn("DocumentRowSelection.select(lists,rows,FilesQualification::sameNode)",root)
+        self.assertIn("live.getWindowId()!=root.getWindowId()",root)
+        self.assertIn("root.getWindowId()!=expectedWindow",root)
+        self.assertIn("rootAttempt(expectedWindow)",root)
+        self.assertIn("if(!sameNode(root,live))return RootNavigation.Observation.STALE",root)
+        self.assertIn("selected.target.performAction(AccessibilityNodeInfo.ACTION_CLICK)",root)
+        self.assertNotIn("getParent()",root);self.assertNotIn("tap(",root)
+        self.assertIn("RootNavigation.select(new RootNavigation.Driver()",root)
+        self.assertIn("MAX_OBSERVATIONS=60,MAX_REFUSED_CLICKS=3",(TESTS/"RootNavigation.java").read_text())
         self.assertIn("registerActivityLifecycleCallbacks",src)
         # Exact actual folder/file actions must be restricted to the platform
         # directory list and strict actionable row identity. No coordinate,
