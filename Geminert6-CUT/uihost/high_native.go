@@ -49,3 +49,10 @@ type nativeHighDirectHost interface {
 	serve(*highWorkspace, http.ResponseWriter, *http.Request)
 	close()
 }
+
+// Internal effects qualification host only; ordinary native/trim hosts do
+// not satisfy this interface. No route exposes arbitrary file access.
+type nativeHighLUTHost interface {
+	importLUT(*highWorkspace, http.ResponseWriter, *http.Request)
+	validateLUTEdit(*highWorkspace, timeline2.Command) error
+}

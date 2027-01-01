@@ -16,11 +16,13 @@ import (
 // No pathname, CSS, FFmpeg filter, or caller-produced proof is accepted for a
 // LUT. These options do not enable the feature in any product entry point.
 const (
-	nativeEffectsProfile       = "windows-native-protected-lut-motion-720p30-candidate"
-	effectsMaxFrames     int64 = 120
-	effectsStreamCap     int64 = 4 << 20
-	effectsMaxLUTBytes         = 64 << 10
-	effectsDecodeWork    int64 = 2048
+	WindowsEffectsFixtureProfile           = "windows-native-protected-lut-motion-720p30-candidate"
+	nativeEffectsProfile                   = WindowsEffectsFixtureProfile
+	effectsMaxFrames                 int64 = 120
+	effectsStreamCap                 int64 = 4 << 20
+	WindowsEffectsFixtureMaxLUTBytes       = 64 << 10
+	effectsMaxLUTBytes                     = WindowsEffectsFixtureMaxLUTBytes
+	effectsDecodeWork                int64 = 2048
 )
 
 type nativeEffectsPlan struct {
@@ -30,6 +32,30 @@ type nativeEffectsPlan struct {
 	documentHash string
 	hasCrop      bool
 	motionKeys   int
+}
+
+// ParseWindowsEffectsFixtureLUT is the pure bounded native candidate LUT
+// admission. It does not authorize a path, a host, or an installed feature.
+func ParseWindowsEffectsFixtureLUT(cube []byte) (*colorlut.LUT, error) {
+	if len(cube) == 0 || len(cube) > effectsMaxLUTBytes {
+		return nil, directFail("native effects requires bounded original .cube bytes")
+	}
+	l, e := colorlut.Parse("cube", bytes.Clone(cube))
+	if e != nil {
+		return nil, e
+	}
+	info := l.Info()
+	if info.Dimensions != 1 || info.Size > 4096 {
+		return nil, directFail("native effects requires a 1D .cube of at most 4096 entries")
+	}
+	return l, nil
+}
+
+// AdmitWindowsProtectedEffects checks the exact authored document and LUT;
+// actual native source membership, storage and pixel proof remain separate.
+func AdmitWindowsProtectedEffects(doc timeline2.Document, cube []byte) error {
+	_, e := planNativeEffects(doc, cube)
+	return e
 }
 
 func planNativeEffects(doc timeline2.Document, cube []byte) (*nativeEffectsPlan, error) {
@@ -82,12 +108,12 @@ func planNativeEffects(doc timeline2.Document, cube []byte) (*nativeEffectsPlan,
 			}
 		}
 	}
-	l, e := colorlut.Parse("cube", bytes.Clone(cube))
+	l, e := ParseWindowsEffectsFixtureLUT(cube)
 	if e != nil {
 		return nil, e
 	}
 	info := l.Info()
-	if info.Dimensions != 1 || info.Size > 4096 || l.Verify(edit.LUT.SourceSHA256, edit.LUT.TransformSHA256) != nil {
+	if l.Verify(edit.LUT.SourceSHA256, edit.LUT.TransformSHA256) != nil {
 		return nil, directFail("native effects requires exact source and transform for a 1D .cube of at most 4096 entries")
 	}
 	o := DirectOptions{MaxAssetBytes: effectsStreamCap, MaxSpoolBytes: effectsStreamCap, MaxOutputBytes: effectsStreamCap, MaxFrames: effectsMaxFrames, MaxClips: 1, MaxDecodedFrames: effectsDecodeWork, LUTs: map[string]*colorlut.LUT{info.TransformSHA256: l}}

@@ -1,5 +1,7 @@
 # Windows protected effects: isolated candidate, not a release
 
+This document describes the original library-core qualification; a separate, still opt-in package-test-only [authenticated effects host](../uihost/WINDOWS-EFFECTS-HOST.md) is a subsequent candidate.
+
 **What exists:** `RenderWindowsProtectedEffects` connects the portable editor's actual pixel compositor to the **existing protected Windows input, spool, output, and no-replace publisher**. It is a library entry point only. No launcher, HTTP handler, artifact distribution, default export or capability switch has changed. The neutral direct renderer still rejects non-neutral documents. A passed source-level or Linux test is not an installed Windows feature.
 
 ## Exact first scope

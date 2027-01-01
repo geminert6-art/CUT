@@ -55,6 +55,7 @@ type windowsDirectTicket struct {
 	media     timeline2.WindowsMediaEvidence
 	id, token string
 	docHash   string
+	lut       *timeline2.LUTEdit // only effects-host tickets
 }
 
 func (x *windowsDirectHost) close() {
@@ -69,21 +70,23 @@ func windowsScope(c highCaptionSummary) streammedia.WindowsDirectScope {
 }
 
 func windowsDirectSource(h *highWorkspace, d timeline2.Document, cap highCaptionSummary) (*windowsHighProject, []timeline2.HighAssetFile, error) {
-	if h == nil || h.active == nil || cap.Cues != 0 || cap.WorkspaceID != h.active.Meta.ID || !assetID.MatchString(cap.RevisionID) || !assetID.MatchString(cap.CaptionRevisionID) || !hexDigest.MatchString(cap.TrackSHA256) || !filepath.IsAbs(h.tools.FFmpeg) || !filepath.IsAbs(h.tools.FFprobe) {
+	if _, e := streammedia.AdmitWindowsProtectedDirect(d); e != nil {
+		return nil, nil, e
+	}
+	return windowsProtectedOriginal(h, d, cap)
+}
+
+// Shared immutable original receipt admission, not a grant to render any
+// particular edit. Each caller separately proves its exact editorial profile.
+func windowsProtectedOriginal(h *highWorkspace, d timeline2.Document, cap highCaptionSummary) (*windowsHighProject, []timeline2.HighAssetFile, error) {
+	if h == nil || h.active == nil || len(d.Sources) != 1 || cap.Cues != 0 || cap.WorkspaceID != h.active.Meta.ID || !assetID.MatchString(cap.RevisionID) || !assetID.MatchString(cap.CaptionRevisionID) || !hexDigest.MatchString(cap.TrackSHA256) || !filepath.IsAbs(h.tools.FFmpeg) || !filepath.IsAbs(h.tools.FFprobe) {
 		return nil, nil, errors.New("current exact silent workspace required")
 	}
 	p, ok := h.active.native.(*windowsHighProject)
 	if !ok || p.Check() != nil {
 		return nil, nil, errors.New("protected native project required")
 	}
-	a, e := streammedia.AdmitWindowsProtectedDirect(d)
-	if e != nil {
-		return nil, nil, e
-	}
-	if len(d.Sources) != 1 {
-		return nil, nil, errors.New("one exact original required")
-	}
-	src := a.Snapshot.Sources[0]
+	src := d.Sources[0]
 	rec := h.active.Records[src.AssetID]
 	if !rec.available(src) || rec.Receipt.Normalized != nil || rec.Proxy != nil || rec.Receipt.Bytes < 1 || rec.Receipt.Bytes > streammedia.WindowsDirectFixtureMaxSourceBytes || !hexDigest.MatchString(rec.Receipt.SHA256) {
 		return nil, nil, errors.New("verified native original unavailable")
@@ -131,7 +134,7 @@ func (p *windowsHighProject) admitDirectBudget() error {
 	if e != nil {
 		return e
 	}
-	assets, e := p.assets.MeasureAssets(highMaxProject)
+	assets, e := p.protectedInputsUsage()
 	if e != nil {
 		return e
 	}
@@ -154,15 +157,23 @@ func (x *windowsDirectHost) profile(h *highWorkspace, d timeline2.Document, c hi
 }
 func (x *windowsDirectHost) start(h *highWorkspace, w http.ResponseWriter, req string, d timeline2.Document, c highCaptionPin) {
 	p, manifest, e := windowsDirectSource(h, d, c.Summary)
-	if e == nil {
-		e = p.admitDirectBudget()
-	}
 	if e != nil {
+		fail(w, 409, "Native pilot refused this edit, source or storage budget; previous output retained")
+		return
+	}
+	x.startPrepared(h, w, req, d, c, p, manifest, nil)
+}
+func (x *windowsDirectHost) startPrepared(h *highWorkspace, w http.ResponseWriter, req string, d timeline2.Document, c highCaptionPin, p *windowsHighProject, manifest []timeline2.HighAssetFile, lut *windowsEffectsSelection) {
+	// Ownership of the read-only LUT handle transfers to the worker ONLY
+	// after job registration. Ordinary direct jobs always pass nil.
+	if e := p.admitDirectBudget(); e != nil {
+		lut.close()
 		fail(w, 409, "Native pilot refused this edit, source or storage budget; previous output retained")
 		return
 	}
 	id, e := timeline.NewID()
 	if e != nil {
+		lut.close()
 		fail(w, 500, "Cannot allocate native job")
 		return
 	}
@@ -171,7 +182,7 @@ func (x *windowsDirectHost) start(h *highWorkspace, w http.ResponseWriter, req s
 	h.renderJob = j
 	h.renderRequests[req] = j
 	h.wg.Add(1)
-	go x.run(h, j, p, manifest)
+	go x.run(h, j, p, manifest, lut)
 	jsonBody(w, 200, j.view())
 }
 func windowsDirectChild(p *timeline2.WindowsHighStorage, leaf string) (*timeline2.WindowsHighStorage, error) {
@@ -181,8 +192,9 @@ func windowsDirectChild(p *timeline2.WindowsHighStorage, leaf string) (*timeline
 	}
 	return c, e
 }
-func (x *windowsDirectHost) run(h *highWorkspace, j *highRender, p *windowsHighProject, manifest []timeline2.HighAssetFile) {
+func (x *windowsDirectHost) run(h *highWorkspace, j *highRender, p *windowsHighProject, manifest []timeline2.HighAssetFile, lut *windowsEffectsSelection) {
 	defer h.wg.Done()
+	defer lut.close()
 	defer j.Cancel()
 	ctx, cancel := context.WithTimeout(j.Ctx, 4*time.Minute)
 	defer cancel()
@@ -217,7 +229,7 @@ func (x *windowsDirectHost) run(h *highWorkspace, j *highRender, p *windowsHighP
 				h.mu.Unlock()
 			},
 		}
-		candidate, e := streammedia.RenderWindowsProtectedDirectVideo(ctx, streammedia.DirectTools{FFmpeg: h.tools.FFmpeg, FFprobe: h.tools.FFprobe}, j.Doc, p.assets, jobs, exports, manifest, opt)
+		candidate, proof, e := renderPreparedWindowsCandidate(ctx, streammedia.DirectTools{FFmpeg: h.tools.FFmpeg, FFprobe: h.tools.FFprobe}, j.Doc, p.assets, jobs, exports, manifest, opt, lut)
 		if e != nil {
 			return e
 		}
@@ -246,7 +258,11 @@ func (x *windowsDirectHost) run(h *highWorkspace, j *highRender, p *windowsHighP
 		if e != nil {
 			return e
 		}
-		proof := candidate.Proof()
+		if lut != nil {
+			if e = p.verifyEffectsSelection(lut); e != nil {
+				return e
+			}
+		}
 		dir, receipt, e := candidate.Commit(ctx, windowsScope(current.Summary), doc)
 		if e != nil {
 			return e
@@ -260,8 +276,15 @@ func (x *windowsDirectHost) run(h *highWorkspace, j *highRender, p *windowsHighP
 		// No exported candidate is overwritten on disk. Retiring the previous
 		// token only releases its read pins; it does not remove its directory.
 		v := highExportView{CaptionRevisionID: opt.Scope.CaptionRevisionID, CaptionTrackSHA256: opt.Scope.CaptionTrackSHA256, WorkspaceID: j.Workspace, RevisionID: j.Revision, DownloadURL: "/high/exports/" + key, SHA256: media.SHA256, Bytes: media.Bytes, Frames: proof.Frames, Width: proof.Width, Height: proof.Height, Rate: proof.FrameRate, RenderProfile: proof.Profile}
+		if lut != nil {
+			v.LUTs = []timeline2.LUTEdit{lut.ref}
+		}
 		x.close()
 		x.last = &windowsDirectTicket{dir: dir, pin: pin, id: j.ID, token: key, media: media, receipt: receipt, docHash: proof.DocumentSHA256, view: v}
+		if lut != nil {
+			ref := lut.ref
+			x.last.lut = &ref
+		}
 		j.State = "done"
 		j.Receipt = &v
 		j.CaptionPin.TrackJSON = nil
@@ -282,6 +305,38 @@ func (x *windowsDirectHost) run(h *highWorkspace, j *highRender, p *windowsHighP
 		}
 	}
 }
+
+type windowsVerifiedCandidate interface {
+	Abort() error
+	Commit(context.Context, streammedia.WindowsDirectScope, timeline2.Document) (*timeline2.WindowsHighStorage, []byte, error)
+}
+type windowsVerifiedMedia struct {
+	Profile, DocumentSHA256, OutputSHA256 string
+	OutputBytes, Frames                   int64
+	Width, Height                         int
+	FrameRate                             timeline2.Time
+}
+
+func renderPreparedWindowsCandidate(ctx context.Context, t streammedia.DirectTools, d timeline2.Document, assets, jobs, exports *timeline2.WindowsHighStorage, manifest []timeline2.HighAssetFile, opt streammedia.WindowsDirectFixtureOptions, lut *windowsEffectsSelection) (windowsVerifiedCandidate, windowsVerifiedMedia, error) {
+	if lut != nil {
+		r, e := streammedia.RenderWindowsProtectedEffects(ctx, t, d, lut.cube, assets, jobs, exports, manifest, opt)
+		if e != nil {
+			return nil, windowsVerifiedMedia{}, e
+		}
+		p := r.Proof()
+		if p.LUT != lut.ref {
+			_ = r.Abort()
+			return nil, windowsVerifiedMedia{}, errors.New("native effects output LUT proof differs")
+		}
+		return r, windowsVerifiedMedia{p.Profile, p.DocumentSHA256, p.OutputSHA256, p.OutputBytes, p.Frames, p.Width, p.Height, p.FrameRate}, nil
+	}
+	r, e := streammedia.RenderWindowsProtectedDirectVideo(ctx, t, d, assets, jobs, exports, manifest, opt)
+	if e != nil {
+		return nil, windowsVerifiedMedia{}, e
+	}
+	p := r.Proof()
+	return r, windowsVerifiedMedia{p.Profile, p.DocumentSHA256, p.OutputSHA256, p.OutputBytes, p.Frames, p.Width, p.Height, p.FrameRate}, nil
+}
 func (x *windowsDirectHost) current(h *highWorkspace) *highExportView {
 	t := x.last
 	if t == nil || h.closing || h.active == nil || h.active.Meta.ID != t.view.WorkspaceID || h.active.Captions == nil || h.check() != nil {
@@ -294,6 +349,17 @@ func (x *windowsDirectHost) current(h *highWorkspace) *highExportView {
 	doc, e := timeline2.Parse(head.Timeline)
 	if e != nil {
 		return nil
+	}
+	if t.lut != nil {
+		p, ok := h.active.native.(*windowsHighProject)
+		if !ok {
+			return nil
+		}
+		selection, e := p.readEffectsSelection(t.lut)
+		if e != nil {
+			return nil
+		}
+		selection.close()
 	}
 	c, e := h.active.Captions.Summary(head.RevisionID, doc.Duration)
 	if e != nil || c.WorkspaceID != t.view.WorkspaceID || c.RevisionID != t.view.RevisionID || c.Cues != 0 || c.CaptionRevisionID != t.view.CaptionRevisionID || c.TrackSHA256 != t.view.CaptionTrackSHA256 {

@@ -17,10 +17,12 @@ type windowsHighCollection struct {
 	root, projects *timeline2.WindowsHighStorage
 	path           string
 	cache          map[string]*windowsHighProject
+	effects        bool
 }
 type windowsHighProject struct {
 	proj, assets *timeline2.WindowsHighStorage
 	path         string
+	effects      bool
 }
 
 // Not used by main.go, the installed launcher or any public runtime switch.
@@ -46,7 +48,7 @@ func newWindowsHighWorkspaceForTests(path string, t mediaTools) (*highWorkspace,
 
 func initWindowsHighCollection(root *timeline2.WindowsHighStorage, path string, t mediaTools, fresh bool, marker string) (*highWorkspace, error) {
 	var err error
-	c := &windowsHighCollection{root: root, path: path, cache: map[string]*windowsHighProject{}}
+	c := &windowsHighCollection{root: root, path: path, cache: map[string]*windowsHighProject{}, effects: marker == windowsEffectsMarker}
 	accepted := false
 	defer func() {
 		if !accepted {
@@ -145,7 +147,7 @@ func (c *windowsHighCollection) Project(id string) (nativeHighProject, error) {
 		proj.Close()
 		return nil, err
 	}
-	p := &windowsHighProject{proj: proj, assets: as, path: filepath.Join(c.path, "projects", id)}
+	p := &windowsHighProject{proj: proj, assets: as, path: filepath.Join(c.path, "projects", id), effects: c.effects}
 	if err = p.Check(); err != nil {
 		as.Close()
 		proj.Close()
@@ -192,7 +194,7 @@ func (p *windowsHighProject) Usage() (int64, error) {
 	if err := p.Check(); err != nil {
 		return 0, err
 	}
-	assets, e := p.assets.MeasureAssets(highMaxProject)
+	assets, e := p.protectedInputsUsage()
 	if e != nil {
 		return 0, e
 	}

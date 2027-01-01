@@ -289,7 +289,8 @@ func (h *highWorkspace) activate(p *highProject) {
 	old := h.active
 	// A pilot download ticket is valid only within its uninterrupted open
 	// project scope. Switching away retires its read pins, not saved media.
-	if h.trimPilot && h.nativeDirect != nil && old != nil && old.Meta.ID != p.Meta.ID {
+	_, effectHost := h.nativeDirect.(nativeHighLUTHost)
+	if (h.trimPilot || effectHost) && h.nativeDirect != nil && old != nil && old.Meta.ID != p.Meta.ID {
 		h.nativeDirect.close()
 	}
 	h.active = p
@@ -383,11 +384,16 @@ func (h *highWorkspace) current() (highState, error) {
 			caps["render"] = true
 			renderProfile = prof
 		} else if captionWhy == "" {
-			captionWhy = "Windows pilot: one neutral silent 720p30 clip, up to 120 frames, from one verified original. No effects or captions."
+			if _, ok := h.nativeDirect.(nativeHighLUTHost); ok {
+				captionWhy = "Internal effects pilot: one protected 720p30 silent trim and pinned 1D .cube, with optional crop/position keys. Unsupported edits or missing receipts are refused."
+			} else {
+				captionWhy = "Windows pilot: one neutral silent 720p30 clip, up to 120 frames, from one verified original. No effects or captions."
+			}
 		}
 	}
 	caps["staticVideoEditing"] = !h.highBusy()
-	caps["lutEditing"] = h.native == nil && !h.highBusy()
+	_, effectLUT := h.nativeDirect.(nativeHighLUTHost)
+	caps["lutEditing"] = (h.native == nil || effectLUT) && !h.highBusy()
 	caps["beatMarkers"] = h.native == nil && !h.highBusy() && h.tools.FFmpeg != "" && h.tools.FFprobe != ""
 	caps["programPreview"] = h.native == nil && !h.highBusy() && h.tools.FFmpeg != "" && h.tools.FFprobe != "" && p.Frames > 0
 	caps["audioMixEditing"] = !h.highBusy()
@@ -468,7 +474,12 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 				fail(w, 409, "Native media operation has not passed qualification")
 				return
 			}
-		case "/api/high/beat-markers", "/api/high/program-frame", "/api/high/lut/import":
+		case "/api/high/lut/import":
+			if _, ok := h.nativeDirect.(nativeHighLUTHost); !ok {
+				fail(w, 409, "Native media operation has not passed qualification")
+				return
+			}
+		case "/api/high/beat-markers", "/api/high/program-frame":
 			fail(w, 409, "Native media operation has not passed qualification")
 			return
 		}
@@ -542,6 +553,14 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if path == "/api/high/lut/import" {
+		if h.native != nil {
+			if n, ok := h.nativeDirect.(nativeHighLUTHost); ok {
+				n.importLUT(h, w, r)
+			} else {
+				fail(w, 409, "Native LUT import is disabled")
+			}
+			return
+		}
 		h.importLUT(w, r)
 		return
 	}
@@ -744,6 +763,12 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 		if e != nil || c.Op == "pilot-trim-v1" || c.Op == "add-source" {
 			fail(w, 400, "Unsupported command; source receipts require verified import")
 			return
+		}
+		if n, ok := h.nativeDirect.(nativeHighLUTHost); ok {
+			if n.validateLUTEdit(h, c) != nil {
+				fail(w, 409, "Selected protected LUT receipt unavailable; edit unchanged")
+				return
+			}
 		}
 		rev, _ := str(o["revisionId"])
 		if c.Op == "set-duration" {
