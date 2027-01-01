@@ -69,9 +69,12 @@ def validate_elf(b,machine):
 
 NATIVE_RUNNERS = {"org.geminert6.cut.NativeQualification", "org.geminert6.cut.HighProfileNativeQualification", "org.geminert6.cut.SoftwareOnlyNativeQualification", "org.geminert6.cut.SoftwareUiEditorQualification"}
 
-def validate_instrumentation(xml):
+PAIRED_RUNNER = "org.geminert6.cut.PairedAvQualification"
+
+def validate_instrumentation(xml,paired_av=False):
+    expected = NATIVE_RUNNERS | ({PAIRED_RUNNER} if paired_av else set())
     starts=list(re.finditer(r"(?m)^([ \t]*)E: instrumentation\b[^\n]*$",xml))
-    require(len(starts)==len(NATIVE_RUNNERS),"qualification instrumentation runner count mismatch")
+    require(len(starts)==len(expected),"qualification instrumentation runner count mismatch")
     names=set()
     for m in starts:
         indentation=len(m.group(1));lines=[]
@@ -81,10 +84,10 @@ def validate_instrumentation(xml):
         block="\n".join(lines)
         name=re.findall(r'android:name\([^)]*\)="([^"]+)"',block)
         target=re.findall(r'android:targetPackage\([^)]*\)="([^"]+)"',block)
-        require(len(name)==1 and name[0] in NATIVE_RUNNERS and name[0] not in names and target==["org.geminert6.cut"],
+        require(len(name)==1 and name[0] in expected and name[0] not in names and target==["org.geminert6.cut"],
                 "qualification instrumentation runner/target mismatch")
         names.add(name[0])
-    require(names==NATIVE_RUNNERS,"required exact four runner identities differ")
+    require(names==expected,"exact qualification runner identities differ")
     return names
 
 
@@ -106,8 +109,8 @@ def validate_qa_provider(xml,expected):
     return True
 
 
-def actual(bt,app,test,software_ui=False):
-    results={}
+def actual(bt,app,test,software_ui=False,paired_av=False):
+    require(not (software_ui and paired_av),"paired AV and software UI QA scopes are exclusive")
     fps=[]
     for p,package in ((app,"org.geminert6.cut"),(test,"org.geminert6.cut.qualification")):
         require(p.is_file() and not p.is_symlink() and 0<p.stat().st_size<=128<<20,"bounded regular signed QA APK required")
@@ -141,7 +144,10 @@ def actual(bt,app,test,software_ui=False):
             else:
                 require("assets/silent.mp4" in names and "assets/tone.mp4" in names and "assets/tone-reference.pcm" in names,"synthetic qualification media missing")
                 xml=checked([bt/"aapt2","dump","xmltree",p,"--file","AndroidManifest.xml"])
-                validate_instrumentation(xml)
+                validate_instrumentation(xml,paired_av)
+                pairfiles={"assets/paired-av.mp4","assets/paired-reference-trim.pcm"}
+                require((set(names)&pairfiles)==(pairfiles if paired_av else set()),"isolated paired fixtures in wrong scope")
+                if paired_av:require(0<z.getinfo("assets/paired-av.mp4").file_size<=96<<20 and z.getinfo("assets/paired-reference-trim.pcm").file_size==256000,"invalid isolated paired fixture bounds")
     require(fps[0]==fps[1],"app/test QA signer differs")
     return {"appSha256":sha(app),"testSha256":sha(test),"sameDisposableSigner":True,
             "signatureSchemes":["v2","v3"],"minSdk":28,"targetSdk":36,
@@ -151,14 +157,16 @@ def actual(bt,app,test,software_ui=False):
             "highProfileInstrumentationRunner":"org.geminert6.cut.qualification/org.geminert6.cut.HighProfileNativeQualification",
             "softwareOnlyInstrumentationRunner":"org.geminert6.cut.qualification/org.geminert6.cut.SoftwareOnlyNativeQualification",
             "softwareUiInstrumentationRunner":"org.geminert6.cut.qualification/org.geminert6.cut.SoftwareUiEditorQualification",
-            "softwareUiQaBuild":software_ui,"softwareUiFixtureProviderPrivate":provider_private}
+            "softwareUiQaBuild":software_ui,"softwareUiFixtureProviderPrivate":provider_private,
+            **({"pairedAvQaBuild":True,"pairedAvInstrumentationRunner":"org.geminert6.cut.qualification/"+PAIRED_RUNNER} if paired_av else {})}
 
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     for n in ("build-tools","app","test","out"):p.add_argument("--"+n,type=pathlib.Path,required=True)
     p.add_argument("--software-ui",action="store_true")
-    a=p.parse_args();v=actual(a.build_tools.resolve(),a.app.absolute(),a.test.absolute(),a.software_ui)
+    p.add_argument("--paired-av",action="store_true")
+    a=p.parse_args();v=actual(a.build_tools.resolve(),a.app.absolute(),a.test.absolute(),a.software_ui,a.paired_av)
     with a.out.open("x") as f:json.dump(v,f,sort_keys=True,indent=2);f.write("\n")
     print("Matched disposable signer, actual APK signatures/SDK/ABIs/16KiB ELF and ZIP alignment, no permissions, qualification runner verified.")
 

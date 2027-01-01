@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       qualification_mode:
-        description: Native qualification scope (R0 default; high-profile hardware trials; software-only media or software-ui editor development)
+        description: Native qualification scope (R0 default; high-profile hardware trials; software-only media, software-ui editor or isolated software-pair AV development)
         type: choice
         required: true
         default: r0
@@ -14,10 +14,11 @@ on:
           - high-profile
           - software-only
           - software-ui
+          - software-pair
 permissions:
   contents: read
 concurrency:
-  group: cut-android-native-qualification
+  group: ${{ inputs.qualification_mode == 'software-pair' && 'cut-android-native-paired-av-qualification' || 'cut-android-native-qualification' }}
   cancel-in-progress: true
 jobs:
   native-emulator:
@@ -43,7 +44,7 @@ jobs:
         if: always() && !cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2, reviewed prior workflow pin
         with:
-          name: ${{ inputs.qualification_mode == 'high-profile' && 'CUT-Android-high-profile-summary' || inputs.qualification_mode == 'software-only' && 'CUT-Android-software-only-summary' || inputs.qualification_mode == 'software-ui' && 'CUT-Android-software-ui-summary' || 'CUT-Android-native-emulator-summary' }}
+          name: ${{ inputs.qualification_mode == 'high-profile' && 'CUT-Android-high-profile-summary' || inputs.qualification_mode == 'software-only' && 'CUT-Android-software-only-summary' || inputs.qualification_mode == 'software-ui' && 'CUT-Android-software-ui-summary' || inputs.qualification_mode == 'software-pair' && 'CUT-Android-software-pair-summary' || 'CUT-Android-native-emulator-summary' }}
           path: ${{ runner.temp }}/cut-android-summary/summary.json
           if-no-files-found: error
           retention-days: 3

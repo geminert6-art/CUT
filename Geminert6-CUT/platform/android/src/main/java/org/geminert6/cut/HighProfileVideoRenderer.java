@@ -118,6 +118,25 @@ final class HighProfileVideoRenderer {
         b.guard(true);
     }
 
+    /** Only the separate paired QA kernel may prove the VIDEO member of a two-track source.
+     * This method cannot admit a user project or discard its audio. The paired caller
+     * must also independently verify AAC/PCM and atomically commit both logical roles. */
+    static void provePairedSoftwareVideoMember(Context context, File source, long frames,
+                                              String decoderName, AtomicBoolean stop) throws Exception {
+        HighProfileClock.Rate rate=new HighProfileClock.Rate(30,1);
+        if (frames<1||frames>96) throw bad("unqualified paired software source");
+        HighProfileCodecs.requireSoftwareGuest(1280,720,rate);
+        HighProfileCodecs.Lane lane=HighProfileCodecs.Lane.SOFTWARE_ONLY_EMULATOR;
+        choose(1280,720,rate,false,0,decoderName,lane);
+        File root=context.getNoBackupFilesDir().getCanonicalFile();
+        Budget b=new Budget(context,stop,root,1,1);b.guard(true);
+        try (OwnedFd fd=OwnedFd.open(root,source,false)) {
+            decodeMode(fd,1280,720,rate,frames,decoderName,b,lane,(ordinal,image)->{},true);
+            fd.unchanged();
+        }
+        b.guard(true);
+    }
+
     /** Call off the UI thread. Source must be immutable to the caller throughout this operation. */
     static File render(Context context, File source, int w, int h, HighProfileClock.Rate rate,
                        long frames, long first, long end, int bitrate, long byteLimit,
@@ -229,7 +248,7 @@ final class HighProfileVideoRenderer {
 
     /** No path outside the app's private no-backup tree. O_NOFOLLOW + fstat also
      * reject a final symlink, special file, foreign UID or hard-link alias. */
-    private static final class OwnedFd implements AutoCloseable {
+    static final class OwnedFd implements AutoCloseable {
         final FileDescriptor fd;
         final StructStat initial;
         private boolean closed;
@@ -313,7 +332,14 @@ final class HighProfileVideoRenderer {
 
     private static MediaFormat track(MediaExtractor ex, int w, int h, HighProfileClock.Rate rate,
                                      long frames) throws IOException {
-        if (ex.getTrackCount() != 1 || ex.getDrmInitData() != null) throw bad("requires one unencrypted video track");
+        return trackMode(ex,w,h,rate,frames,false);
+    }
+    private static MediaFormat trackMode(MediaExtractor ex,int w,int h,HighProfileClock.Rate rate,long frames,boolean paired) throws IOException {
+        if(paired) {
+            if(w!=1280||h!=720||!rate.integerNative()||rate.num!=30||frames<1||frames>96
+                    ||ex.getTrackCount()!=2||ex.getDrmInitData()!=null) throw bad("unqualified paired track layout");
+            HighPairFormat.requireStereoLc(ex.getTrackFormat(1));
+        } else if (ex.getTrackCount() != 1 || ex.getDrmInitData() != null) throw bad("requires one unencrypted video track");
         MediaFormat f = ex.getTrackFormat(0);
         HighProfileCodecs.requireVideoOnlyTrack(new MediaFormat[]{f}, w, h, rate);
         long duration = f.containsKey(MediaFormat.KEY_DURATION) ? f.getLong(MediaFormat.KEY_DURATION) : -1;
@@ -349,11 +375,15 @@ final class HighProfileVideoRenderer {
 
     private static void decode(OwnedFd file, int w, int h, HighProfileClock.Rate rate, long frames,
                                String decoderName, Budget budget, HighProfileCodecs.Lane lane, FrameConsumer consumer) throws Exception {
+        decodeMode(file,w,h,rate,frames,decoderName,budget,lane,consumer,false);
+    }
+    private static void decodeMode(OwnedFd file,int w,int h,HighProfileClock.Rate rate,long frames,
+                                   String decoderName,Budget budget,HighProfileCodecs.Lane lane,FrameConsumer consumer,boolean paired) throws Exception {
         MediaExtractor ex = open(file);
         MediaCodec codec = null;
         boolean started = false;
         try {
-            MediaFormat f = track(ex, w, h, rate, frames);
+            MediaFormat f = trackMode(ex, w, h, rate, frames,paired);
             f.setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
             codec = MediaCodec.createByCodecName(decoderName);
             if (!decoderName.equals(codec.getName()) || !HighProfileCodecs.matchesIdentity(codec.getCodecInfo(), false, lane)

@@ -39,7 +39,14 @@ PYMANIFEST
     ;;
   *) echo 'Unknown software-only UI qualification flag.' >&2;exit 1 ;;
 esac
-printf 'package org.geminert6.cut;\nfinal class HighProfileQaBuild { static final boolean SOFTWARE_EDITOR_QA = %s; }\n' "$QA_BOOL" > "$work/gen/org/geminert6/cut/HighProfileQaBuild.java"
+PAIR_QA="${CUT_ANDROID_PAIRED_AV_QA:-0}"
+PAIR_BOOL=false
+case "$PAIR_QA" in
+    0) ;;
+    1) [[ "${CUT_ANDROID_WITH_TESTS:-0}" == 1 && "$QA_EDITOR" == 0 && "${CUT_ANDROID_HIGH_FIXTURES:-0}" == 0 ]] || { echo 'Paired AV requires its own disposable base-fixture qualification APK.' >&2;exit 1; };PAIR_BOOL=true ;;
+    *) echo 'Unknown paired AV QA flag' >&2;exit 1 ;;
+esac
+printf 'package org.geminert6.cut;\nfinal class HighProfileQaBuild { static final boolean SOFTWARE_EDITOR_QA = %s; static final boolean PAIRED_AV_QA = %s; }\n' "$QA_BOOL" "$PAIR_BOOL" > "$work/gen/org/geminert6/cut/HighProfileQaBuild.java"
 "$BT/aapt2" link -I "$ANDROID_JAR" --manifest "$APP_MANIFEST" --java "$work/gen" --min-sdk-version 28 --target-sdk-version 36 -o "$work/resources.apk" "$work/res.zip"
 mapfile -d '' java_src < <(find "$HERE/src/main/java" "$work/gen" -name '*.java' -print0)
 if [[ "$QA_EDITOR" == 1 ]];then java_src+=("$HERE/tests/qaapp/SoftwareUiFixtureProvider.java");fi
@@ -68,10 +75,20 @@ unzip -l "$OUT/CUT-android-unsigned.apk" > "$OUT/APK-CONTENTS.txt"
 if test "${CUT_ANDROID_WITH_TESTS:-0}" = 1; then
     "$HERE/tests/device/make-fixtures.sh" "$work/fixtures"
     mkdir "$work/test-classes" "$work/test-dex"
-    "$JAVA_HOME/bin/javac" --release 8 -cp "$ANDROID_JAR:$work/bridge.jar:$work/app.jar" -d "$work/test-classes" "$HERE/tests/device/NativeQualification.java" "$HERE/tests/device/HighProfileNativeQualification.java" "$HERE/tests/device/SoftwareOnlyNativeQualification.java" "$HERE/tests/device/SoftwareUiEditorQualification.java"
+    q_extra=();q_manifest="$HERE/tests/device/AndroidManifest.xml"
+    if [[ "$PAIR_QA" == 1 ]];then
+        q_extra+=("$HERE/tests/device/PairedAvQualification.java");q_manifest="$work/paired-instrumentation.xml"
+        python3 - "$HERE/tests/device/AndroidManifest.xml" "$q_manifest" <<'PYPAIR'
+import sys
+from pathlib import Path
+s=Path(sys.argv[1]).read_text();assert s.count('</manifest>')==1
+Path(sys.argv[2]).write_text(s.replace('</manifest>',' <instrumentation android:name="org.geminert6.cut.PairedAvQualification" android:targetPackage="org.geminert6.cut" android:label="CUT isolated paired V2 qualification"/>\n</manifest>'))
+PYPAIR
+    fi
+    "$JAVA_HOME/bin/javac" --release 8 -cp "$ANDROID_JAR:$work/bridge.jar:$work/app.jar" -d "$work/test-classes" "$HERE/tests/device/NativeQualification.java" "$HERE/tests/device/HighProfileNativeQualification.java" "$HERE/tests/device/SoftwareOnlyNativeQualification.java" "$HERE/tests/device/SoftwareUiEditorQualification.java" "${q_extra[@]}"
     "$JAVA_HOME/bin/jar" --create --file "$work/test.jar" -C "$work/test-classes" .
     "$BT/d8" --min-api 28 --lib "$ANDROID_JAR" --classpath "$work/app.jar" --classpath "$work/bridge.jar" --output "$work/test-dex" "$work/test.jar"
-    "$BT/aapt2" link -I "$ANDROID_JAR" --manifest "$HERE/tests/device/AndroidManifest.xml" --min-sdk-version 28 --target-sdk-version 36 -A "$work/fixtures" -o "$work/test-resources.apk"
+    "$BT/aapt2" link -I "$ANDROID_JAR" --manifest "$q_manifest" --min-sdk-version 28 --target-sdk-version 36 -A "$work/fixtures" -o "$work/test-resources.apk"
     python3 - "$work" <<'PYTEST'
 import pathlib,sys,zipfile
 w=pathlib.Path(sys.argv[1])

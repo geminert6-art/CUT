@@ -52,12 +52,17 @@ final class NativeMedia {
         decode(ex,track,video,stop,consumer,null);
     }
     static void decode(MediaExtractor ex,int track,boolean video,AtomicBoolean stop,BufferConsumer consumer,AacPresentationClock gate)throws Exception {
+        decode(ex,track,video,stop,consumer,gate,null);
+    }
+    // Separate paired QA callers pin a specific decoder and reject substitution.
+    static void decode(MediaExtractor ex,int track,boolean video,AtomicBoolean stop,BufferConsumer consumer,AacPresentationClock gate,String pinnedDecoder)throws Exception {
         MediaCodec codec=null;boolean started=false;
         try {
             MediaFormat f=ex.getTrackFormat(track);
             if(video) f.setInteger(MediaFormat.KEY_COLOR_FORMAT,MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420Flexible);
             else f.setInteger(MediaFormat.KEY_PCM_ENCODING,AudioFormat.ENCODING_PCM_16BIT);
-            codec=MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME));
+            codec=pinnedDecoder==null?MediaCodec.createDecoderByType(f.getString(MediaFormat.KEY_MIME)):MediaCodec.createByCodecName(pinnedDecoder);
+            if(pinnedDecoder!=null&&!pinnedDecoder.equals(codec.getName()))throw fail("Selected audio decoder differs.");
             ex.selectTrack(track);codec.configure(f,null,null,0);codec.start();started=true;
             boolean inputDone=false, outputDone=false; long last=SystemClock.elapsedRealtime(), packets=0;
             MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
@@ -106,6 +111,9 @@ final class NativeMedia {
     // Verify a continuous decoded sample clock; no metadata guess of duration.
     static Counts audio(File file,int track,File pcm,AtomicBoolean stop)throws Exception{return audio(file,track,pcm,stop,null);}
     static Counts audio(File file,int track,File pcm,AtomicBoolean stop,AacPresentationClock gate)throws Exception{
+        return audio(file,track,pcm,stop,gate,null);
+    }
+    static Counts audio(File file,int track,File pcm,AtomicBoolean stop,AacPresentationClock gate,String pinnedDecoder)throws Exception{
         MediaExtractor ex=open(file);Counts count=new Counts();
         try(FileOutputStream out=pcm==null?null:new FileOutputStream(pcm)){
             checkAudio(ex.getTrackFormat(track));
@@ -136,7 +144,7 @@ final class NativeMedia {
                         while(b.hasRemaining()){int n=Math.min(temp.length,b.remaining());b.get(temp,0,n);out.write(temp,0,n);}
                     }
                 }
-            },gate);
+            },gate,pinnedDecoder);
             if(gate!=null){gate.finish(count.samples);count.audioOffset=0;}
             if(count.samples<1)throw fail("No decoded audio.");
             if(out!=null)out.getFD().sync();
@@ -246,7 +254,8 @@ final class NativeMedia {
         final AtomicBoolean cancel; final boolean video; final ExportPcmEvidence pcmProof;
         Encoder(File file,boolean isVideo,AtomicBoolean stop)throws Exception{this(file,isVideo,stop,null);}
         Encoder(File file,boolean isVideo,AtomicBoolean stop,ExportPcmEvidence proof)throws Exception{this(file,isVideo,stop,proof,null);}
-        Encoder(File file,boolean isVideo,AtomicBoolean stop,ExportPcmEvidence proof,String audioCodec)throws Exception{
+        Encoder(File file,boolean isVideo,AtomicBoolean stop,ExportPcmEvidence proof,String audioCodec)throws Exception{this(file,isVideo,stop,proof,audioCodec,false);}
+        Encoder(File file,boolean isVideo,AtomicBoolean stop,ExportPcmEvidence proof,String audioCodec,boolean enforcePinnedAudio)throws Exception{
             video=isVideo;cancel=stop;pcmProof=proof;
             try{
                 if(file.exists())throw fail("Encoder destination already exists.");
@@ -263,6 +272,7 @@ final class NativeMedia {
                     if(name==null)throw fail("Device lacks a qualified H.264 encoder.");codec=MediaCodec.createByCodecName(name);
                 }else{
                     f=audioOutput();codec=audioCodec==null?MediaCodec.createEncoderByType("audio/mp4a-latm"):MediaCodec.createByCodecName(audioCodec);
+                    if(enforcePinnedAudio&&(audioCodec==null||!audioCodec.equals(codec.getName())))throw fail("Selected audio encoder differs.");
                 }
                 mux=new MediaMuxer(file.getAbsolutePath(),MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
                 codec.configure(f,null,null,MediaCodec.CONFIGURE_FLAG_ENCODE);codec.start();started=true;
@@ -309,12 +319,15 @@ final class NativeMedia {
     static void writeShort(byte[] b,int i,int value){b[i]=(byte)value;b[i+1]=(byte)(value>>8);}
     static int amplified(int v,double g){return (int)Math.max(-32768,Math.min(32767,Math.round(v*g)));}
     static int calibrateAac(String encoderName,File dir,AtomicBoolean stop)throws Exception{
+        return calibrateAac(encoderName,dir,stop,null);
+    }
+    static int calibrateAac(String encoderName,File dir,AtomicBoolean stop,String pinnedDecoder)throws Exception{
         File encoded=new File(dir,"aac-calibration.mp4"),decodedFile=new File(dir,"aac-calibration.pcm");
         if(encoded.exists()||decodedFile.exists())throw fail("AAC calibration destination already exists.");
         try{
             short[] reference=AacCalibration.signal();byte[] signal=AacCalibration.pcm(reference),zeros=new byte[4096];
             long total=AacCalibration.N+AacCalibration.TAIL;
-            try(Encoder e=new Encoder(encoded,false,stop,null,encoderName)){
+            try(Encoder e=new Encoder(encoded,false,stop,null,encoderName,pinnedDecoder!=null)){
                 for(int at=0;at<total;at+=1024){check(stop);byte[] block=at<AacCalibration.N?Arrays.copyOfRange(signal,at*4,(at+1024)*4):zeros;e.pcm(block,1024,at);}
                 e.end(us(total,SR));
             }
@@ -330,15 +343,18 @@ final class NativeMedia {
                 if(ed!=null){long[] edit=r.edit(r.unique(r.children(ed),"elst",true));long scale=r.clockBox(r.unique(tracks,"mvhd",true))[0];AacEditProof.require(scale>0&&scale<=1000000&&edit[1]==0&&edit[0]<=130*scale&&Math.abs(edit[0]*SR-coded*scale)<=SR);}
             }
             MediaExtractor x=open(encoded);try{if(x.getTrackCount()!=1)throw AacCalibration.invalid();MediaFormat f=x.getTrackFormat(0);checkAudio(f);if(field(f,MediaFormat.KEY_ENCODER_DELAY,0)!=0||field(f,MediaFormat.KEY_ENCODER_PADDING,0)!=0||!f.containsKey(MediaFormat.KEY_DURATION)||!clock(f.getLong(MediaFormat.KEY_DURATION),coded,SR))throw AacCalibration.invalid();}finally{x.release();}
-            Counts raw=audio(encoded,0,decodedFile,stop);if(raw.channels!=2||raw.audioOffset!=0||raw.samples!=coded)throw AacCalibration.invalid();
+            Counts raw=audio(encoded,0,decodedFile,stop,null,pinnedDecoder);if(raw.channels!=2||raw.audioOffset!=0||raw.samples!=coded)throw AacCalibration.invalid();
             return AacCalibration.delay(reference,AacCalibration.load(decodedFile));
         }finally{encoded.delete();decodedFile.delete();}
     }
     static long[] encodeAudio(JSONArray segments,long samples,Map<String,Original> sources,File tmp,File expectedPCM,AtomicBoolean stop,Work progress,PhaseTrace trace,ExportPcmEvidence pcmEvidence)throws Exception{
-        String encoderName=new MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(audioOutput());
+        return encodeAudio(segments,samples,sources,tmp,expectedPCM,stop,progress,trace,pcmEvidence,null,null);
+    }
+    static long[] encodeAudio(JSONArray segments,long samples,Map<String,Original> sources,File tmp,File expectedPCM,AtomicBoolean stop,Work progress,PhaseTrace trace,ExportPcmEvidence pcmEvidence,String pinnedEncoder,String pinnedDecoder)throws Exception{
+        String encoderName=pinnedEncoder!=null?pinnedEncoder:new MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(audioOutput());
         if(encoderName==null)throw AacCalibration.invalid();
         enter(trace,Phase.AUDIO_CALIBRATION);
-        int delay=calibrateAac(encoderName,tmp.getParentFile(),stop),lead=AacCalibration.lead(delay);
+        int delay=calibrateAac(encoderName,tmp.getParentFile(),stop,pinnedDecoder),lead=AacCalibration.lead(delay);
         long start=delay+lead,total=((start+samples+1023)/1024)*1024;
         // Exact desired PCM first; render only complete AAC access unit inputs.
         enter(trace,Phase.AUDIO_ENCODER_INIT);
@@ -367,7 +383,7 @@ final class NativeMedia {
         }
         if(expectedPCM.length()!=samples*4)throw fail("Audio plan length changed.");
         long coded;
-        try(Encoder enc=new Encoder(tmp,false,stop,pcmEvidence,encoderName);RandomAccessFile expected=new RandomAccessFile(expectedPCM,"r")){
+        try(Encoder enc=new Encoder(tmp,false,stop,pcmEvidence,encoderName,pinnedEncoder!=null);RandomAccessFile expected=new RandomAccessFile(expectedPCM,"r")){
             byte[] block=new byte[4096];
             for(long at=0;at<total;at+=1024){check(stop);Arrays.fill(block,(byte)0);
                 long from=Math.max(at,lead),to=Math.min(at+1024,lead+samples);

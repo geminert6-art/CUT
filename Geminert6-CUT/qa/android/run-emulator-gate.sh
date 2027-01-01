@@ -10,6 +10,7 @@ case "$MODE" in
  r0) RUNNER=org.geminert6.cut.qualification/org.geminert6.cut.NativeQualification ;;
  high-profile) RUNNER=org.geminert6.cut.qualification/org.geminert6.cut.HighProfileNativeQualification ;;
  software-only) RUNNER=org.geminert6.cut.qualification/org.geminert6.cut.SoftwareOnlyNativeQualification ;;
+ software-pair) RUNNER=org.geminert6.cut.qualification/org.geminert6.cut.PairedAvQualification ;;
  software-ui) RUNNER=org.geminert6.cut.qualification/org.geminert6.cut.SoftwareUiEditorQualification ;;
  *) echo 'Unrecognized fixed Android runner mode.' >&2;exit 1 ;;
 esac
@@ -102,17 +103,18 @@ record_identity(){
 import json, pathlib, sys
 sdk,app,test,path,mode=sys.argv[1:];p=pathlib.Path(path)/'identity.json'
 data={'androidApi':int(sdk),'appSha256':app,'testSha256':test,'scope':'explicit disposable emulator install and instrumentation only'}
-if mode in ('high-profile','software-only','software-ui'):
+if mode in ('high-profile','software-only','software-ui','software-pair'):
     data['mode']=mode;data['postApkShaVerified']=True
 with p.open('x') as f:f.write(json.dumps(data,sort_keys=True,indent=2)+'\n')
 PY2
 }
 stage native-result
-if [[ "$MODE" == high-profile || "$MODE" == software-only || "$MODE" == software-ui ]];then
+if [[ "$MODE" == high-profile || "$MODE" == software-only || "$MODE" == software-ui || "$MODE" == software-pair ]];then
   status=0
   PARSER=high_profile_summary.py
   if [[ "$MODE" == software-only ]];then PARSER=software_profile_summary.py;fi
   if [[ "$MODE" == software-ui ]];then PARSER=software_ui_summary.py;fi
+  if [[ "$MODE" == software-pair ]];then PARSER=paired_av_summary.py;fi
   python3 "$HERE/$PARSER" --log "$LOGDIR/instrumentation" --exit-code "$rc" --out "$CUT_QA_REPORT/qualification.json" || status=$?
   # For an actual unsupported/failed result, independently check the exact
   # installed pair digests and record identity before returning nonzero. The

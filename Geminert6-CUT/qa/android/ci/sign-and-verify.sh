@@ -40,5 +40,10 @@ case "${CUT_ANDROID_SOFTWARE_UI_QA:-0}" in
   1) args+=(--software-ui) ;;
   *) echo 'Unknown software UI QA signature verification flag.' >&2;exit 1 ;;
 esac
+case "${CUT_ANDROID_PAIRED_AV_QA:-0}" in
+  0) ;;
+  1) [[ "${CUT_ANDROID_SOFTWARE_UI_QA:-0}" == 0 ]] || exit 1; args+=(--paired-av) ;;
+  *) echo 'Unknown isolated paired QA signature verification flag.' >&2; exit 1 ;;
+esac
 python3 "$HERE/verify_apks.py" "${args[@]}" --build-tools "$ANDROID_BUILD_TOOLS" --app "$OUT/app.apk" --test "$OUT/test.apk" --out "$REPORT"
 # EXIT trap removes key, password and private signing logs even on failure.
