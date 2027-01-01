@@ -40,6 +40,7 @@ type highWorkspace struct {
 	root           string
 	identity       os.FileInfo
 	native         nativeHighCollection
+	nativeDirect   nativeHighDirectHost // explicit internal qualification only
 	active         *highProject
 	closing        bool
 	previewCancel  context.CancelFunc
@@ -143,6 +144,9 @@ func (h *highWorkspace) close() {
 	h.wg.Wait()
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.nativeDirect != nil {
+		h.nativeDirect.close()
+	}
 	h.retire(h.exported)
 	h.exported = nil
 	if h.active != nil {
@@ -368,6 +372,14 @@ func (h *highWorkspace) current() (highState, error) {
 			}
 		}
 	}
+	if h.native != nil && h.nativeDirect != nil && !h.highBusy() {
+		if prof, x := h.nativeDirect.profile(h, d, cs); x == nil {
+			caps["render"] = true
+			renderProfile = prof
+		} else if captionWhy == "" {
+			captionWhy = "Windows pilot: one neutral silent 720p30 clip, up to 120 frames, from one verified original. No effects or captions."
+		}
+	}
 	caps["staticVideoEditing"] = !h.highBusy()
 	caps["lutEditing"] = h.native == nil && !h.highBusy()
 	caps["beatMarkers"] = h.native == nil && !h.highBusy() && h.tools.FFmpeg != "" && h.tools.FFprobe != ""
@@ -441,7 +453,12 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 	// preview capability. Reject these routes even if a client posts manually.
 	if h.native != nil {
 		switch r.URL.Path {
-		case "/api/high/beat-markers", "/api/high/program-frame", "/api/high/lut/import", "/api/high/render/start", "/api/high/render/cancel":
+		case "/api/high/render/start", "/api/high/render/cancel":
+			if h.nativeDirect == nil {
+				fail(w, 409, "Native media operation has not passed qualification")
+				return
+			}
+		case "/api/high/beat-markers", "/api/high/program-frame", "/api/high/lut/import":
 			fail(w, 409, "Native media operation has not passed qualification")
 			return
 		}
@@ -478,6 +495,12 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 			if h.exported != nil && h.active != nil && h.exported.view.WorkspaceID == h.active.Meta.ID {
 				q := h.exported.view
 				receipt = &q
+			}
+			if h.nativeDirect != nil {
+				receipt = h.nativeDirect.current(h)
+				if render != nil && render.Receipt != nil && (receipt == nil || receipt.DownloadURL != render.Receipt.DownloadURL) {
+					render.Receipt = nil
+				}
 			}
 			jsonBody(w, 200, map[string]any{"import": v, "render": render, "export": receipt})
 			return

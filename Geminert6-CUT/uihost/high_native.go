@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"io"
+	"net/http"
 	"os"
 
 	"github.com/geminert6-art/cut/timeline2"
@@ -37,4 +38,14 @@ type nativeHighUpload interface {
 	SealOriginal(context.Context) (digest string, info os.FileInfo, locked *os.File, path string, err error)
 	Commit(context.Context, []byte) error
 	Abort() error
+}
+
+// This separate lane never creates a generic DirectResult or pathname export.
+// All methods except serve are called by the host with its workspace lock held.
+type nativeHighDirectHost interface {
+	profile(*highWorkspace, timeline2.Document, highCaptionSummary) (string, error)
+	start(*highWorkspace, http.ResponseWriter, string, timeline2.Document, highCaptionPin)
+	current(*highWorkspace) *highExportView
+	serve(*highWorkspace, http.ResponseWriter, *http.Request)
+	close()
 }

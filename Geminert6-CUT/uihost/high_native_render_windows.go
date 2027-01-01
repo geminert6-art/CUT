@@ -1,0 +1,346 @@
+//go:build windows && (amd64 || arm64) && go1.25
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/geminert6-art/cut/streammedia"
+	"github.com/geminert6-art/cut/timeline"
+	"github.com/geminert6-art/cut/timeline2"
+)
+
+const windowsDirectRetain = 32
+const windowsDirectStreams = 4
+
+// Never instantiated by the installed launcher, env, URL or a public flag.
+// Qualification uses this constructor explicitly; the existing native
+// storage-only fixture and all ordinary launchers retain their old gates.
+func newWindowsDirectHighWorkspaceForTests(path string, t mediaTools) (*highWorkspace, error) {
+	if !filepath.IsAbs(t.FFmpeg) || !filepath.IsAbs(t.FFprobe) {
+		return nil, errors.New("explicit native media tools required")
+	}
+	h, e := newWindowsHighWorkspaceForTests(path, t)
+	if e != nil {
+		return nil, e
+	}
+	h.nativeDirect = &windowsDirectHost{}
+	return h, nil
+}
+
+type windowsDirectHost struct {
+	// A nil-by-default fixture checkpoint for deterministic cancellation after
+	// full encoding and verification, before the locked publication gate. It
+	// is never populated from a request, environment variable or launcher.
+	beforePublish func(context.Context, string) error
+	// The high workspace already permits only one active job. This independent
+	// reservation is held across ffmpeg, proof and commit/abort, not just admission.
+	reserved  atomic.Int64
+	downloads int // protected by h.mu
+	last      *windowsDirectTicket
+}
+type windowsDirectTicket struct {
+	view      highExportView
+	dir       *timeline2.WindowsHighStorage
+	pin       *timeline2.WindowsMediaDownload
+	receipt   []byte
+	media     timeline2.WindowsMediaEvidence
+	id, token string
+	docHash   string
+}
+
+func (x *windowsDirectHost) close() {
+	if x.last != nil {
+		_ = x.last.pin.Close()
+		_ = x.last.dir.Close()
+		x.last = nil
+	}
+}
+func windowsScope(c highCaptionSummary) streammedia.WindowsDirectScope {
+	return streammedia.WindowsDirectScope{WorkspaceID: c.WorkspaceID, RevisionID: c.RevisionID, CaptionRevisionID: c.CaptionRevisionID, CaptionTrackSHA256: c.TrackSHA256, CaptionCues: c.Cues}
+}
+
+func windowsDirectSource(h *highWorkspace, d timeline2.Document, cap highCaptionSummary) (*windowsHighProject, []timeline2.HighAssetFile, error) {
+	if h == nil || h.active == nil || cap.Cues != 0 || cap.WorkspaceID != h.active.Meta.ID || !assetID.MatchString(cap.RevisionID) || !assetID.MatchString(cap.CaptionRevisionID) || !hexDigest.MatchString(cap.TrackSHA256) || !filepath.IsAbs(h.tools.FFmpeg) || !filepath.IsAbs(h.tools.FFprobe) {
+		return nil, nil, errors.New("current exact silent workspace required")
+	}
+	p, ok := h.active.native.(*windowsHighProject)
+	if !ok || p.Check() != nil {
+		return nil, nil, errors.New("protected native project required")
+	}
+	a, e := streammedia.AdmitWindowsProtectedDirect(d)
+	if e != nil {
+		return nil, nil, e
+	}
+	if len(d.Sources) != 1 {
+		return nil, nil, errors.New("one exact original required")
+	}
+	src := a.Snapshot.Sources[0]
+	rec := h.active.Records[src.AssetID]
+	if !rec.available(src) || rec.Receipt.Normalized != nil || rec.Proxy != nil || rec.Receipt.Bytes < 1 || rec.Receipt.Bytes > streammedia.WindowsDirectFixtureMaxSourceBytes || !hexDigest.MatchString(rec.Receipt.SHA256) {
+		return nil, nil, errors.New("verified native original unavailable")
+	}
+	b, e := json.Marshal(rec.Receipt)
+	if e != nil || len(b) > maxReceipt {
+		return nil, nil, errors.New("protected source receipt unavailable")
+	}
+	return p, []timeline2.HighAssetFile{{Name: "original.mp4", Bytes: rec.Receipt.Bytes, SHA256: rec.Receipt.SHA256}, {Name: "receipt.json", Bytes: int64(len(b)), SHA256: digestBytes(b)}}, nil
+}
+
+// Check all retained pilot output when admitting more asset or media bytes,
+// including after closing/reopening the host. A private orphan is not silently
+// ignored or automatically removed.
+func (p *windowsHighProject) directFootprint() (int, int64, error) {
+	var count int
+	var total int64
+	j, e := p.proj.OpenChild("jobs")
+	if e == nil {
+		stages, err := j.MediaStages(1)
+		ce := j.Close()
+		if err != nil || ce != nil || len(stages) != 0 {
+			return 0, 0, errors.New("unfinished native work retained")
+		}
+	} else if !errors.Is(e, os.ErrNotExist) {
+		return 0, 0, e
+	}
+	ex, e := p.proj.OpenChild("exports")
+	if e == nil {
+		count, total, e = ex.DirectExportUsage(windowsDirectRetain, streammedia.WindowsDirectFixtureMaxOutputBytes)
+		ce := ex.Close()
+		if e != nil || ce != nil {
+			return 0, 0, errors.Join(e, ce)
+		}
+	} else if !errors.Is(e, os.ErrNotExist) {
+		return 0, 0, e
+	}
+	return count, total, nil
+}
+
+const windowsDirectReservation = streammedia.WindowsDirectFixtureMaxOutputBytes + streammedia.WindowsDirectFixtureMaxSpoolBytes + timeline2.HighMetadataLimit
+
+func (p *windowsHighProject) admitDirectBudget() error {
+	count, used, e := p.directFootprint()
+	if e != nil {
+		return e
+	}
+	assets, e := p.assets.MeasureAssets(highMaxProject)
+	if e != nil {
+		return e
+	}
+	free, e := p.assets.AvailableBytes()
+	if e != nil || count >= windowsDirectRetain || assets > highMaxProject-used-windowsDirectReservation || free < highReserveFloor+windowsDirectReservation {
+		return errors.New("protected export retention or capacity limit")
+	}
+	return nil
+}
+
+func (x *windowsDirectHost) profile(h *highWorkspace, d timeline2.Document, c highCaptionSummary) (string, error) {
+	p, _, e := windowsDirectSource(h, d, c)
+	if e != nil {
+		return "", e
+	}
+	if e = p.admitDirectBudget(); e != nil {
+		return "", e
+	}
+	return streammedia.WindowsDirectFixtureProfile, nil
+}
+func (x *windowsDirectHost) start(h *highWorkspace, w http.ResponseWriter, req string, d timeline2.Document, c highCaptionPin) {
+	p, manifest, e := windowsDirectSource(h, d, c.Summary)
+	if e == nil {
+		e = p.admitDirectBudget()
+	}
+	if e != nil {
+		fail(w, 409, "Native pilot refused this edit, source or storage budget; previous output retained")
+		return
+	}
+	id, e := timeline.NewID()
+	if e != nil {
+		fail(w, 500, "Cannot allocate native job")
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	j := &highRender{ID: id, RequestID: req, Workspace: c.WorkspaceID, Revision: c.RevisionID, State: "rendering", Project: h.active, Doc: d, CaptionPin: c, Ctx: ctx, Cancel: cancel}
+	h.renderJob = j
+	h.renderRequests[req] = j
+	h.wg.Add(1)
+	go x.run(h, j, p, manifest)
+	jsonBody(w, 200, j.view())
+}
+func windowsDirectChild(p *timeline2.WindowsHighStorage, leaf string) (*timeline2.WindowsHighStorage, error) {
+	c, e := p.OpenChild(leaf)
+	if errors.Is(e, os.ErrNotExist) {
+		return p.CreateChild(leaf)
+	}
+	return c, e
+}
+func (x *windowsDirectHost) run(h *highWorkspace, j *highRender, p *windowsHighProject, manifest []timeline2.HighAssetFile) {
+	defer h.wg.Done()
+	defer j.Cancel()
+	ctx, cancel := context.WithTimeout(j.Ctx, 4*time.Minute)
+	defer cancel()
+	err := func() error {
+		jobs, e := windowsDirectChild(p.proj, "jobs")
+		if e != nil {
+			return e
+		}
+		defer jobs.Close()
+		exports, e := windowsDirectChild(p.proj, "exports")
+		if e != nil {
+			return e
+		}
+		defer exports.Close()
+		opt := streammedia.WindowsDirectFixtureOptions{Scope: windowsScope(j.CaptionPin.Summary), OutputID: j.ID,
+			Reserve: func(ctx context.Context, n int64) (func(), error) {
+				if ctx.Err() != nil || n != windowsDirectReservation || !x.reserved.CompareAndSwap(0, n) {
+					return nil, errors.New("exclusive protected working reservation unavailable")
+				}
+				release := func() { x.reserved.Store(0) }
+				if e := p.admitDirectBudget(); e != nil {
+					release()
+					return nil, e
+				}
+				return release, nil
+			},
+			Progress: func(phase string, done, total int64) {
+				h.mu.Lock()
+				j.Phase = phase
+				j.Completed = done
+				j.Total = total
+				h.mu.Unlock()
+			},
+		}
+		candidate, e := streammedia.RenderWindowsProtectedDirectVideo(ctx, streammedia.DirectTools{FFmpeg: h.tools.FFmpeg, FFprobe: h.tools.FFprobe}, j.Doc, p.assets, jobs, exports, manifest, opt)
+		if e != nil {
+			return e
+		}
+		defer candidate.Abort()
+		if x.beforePublish != nil {
+			if e = x.beforePublish(ctx, j.RequestID); e != nil {
+				return e
+			}
+		}
+		// Two independent pins, fresh under the collection lock. No client path,
+		// duplicate request or stale snapshot can enter the publication step.
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		if h.closing || h.renderJob != j || h.renderRequests[j.RequestID] != j || h.active != j.Project || h.check() != nil || ctx.Err() != nil {
+			return errors.New("native authenticated job changed")
+		}
+		current, e := h.captureCaptions()
+		if e != nil || windowsScope(current.Summary) != opt.Scope {
+			return errors.New("native caption scope changed")
+		}
+		doc, e := h.active.J.Document()
+		if e != nil {
+			return e
+		}
+		key, e := token()
+		if e != nil {
+			return e
+		}
+		proof := candidate.Proof()
+		dir, receipt, e := candidate.Commit(ctx, windowsScope(current.Summary), doc)
+		if e != nil {
+			return e
+		}
+		media := timeline2.WindowsMediaEvidence{Name: "output.mp4", Bytes: proof.OutputBytes, SHA256: proof.OutputSHA256}
+		pin, e := dir.OpenCommittedDirectDownload(ctx, j.ID, media, receipt)
+		if e != nil {
+			dir.Close()
+			return errors.Join(timeline2.ErrReopenJournal, e)
+		}
+		// No exported candidate is overwritten on disk. Retiring the previous
+		// token only releases its read pins; it does not remove its directory.
+		v := highExportView{CaptionRevisionID: opt.Scope.CaptionRevisionID, CaptionTrackSHA256: opt.Scope.CaptionTrackSHA256, WorkspaceID: j.Workspace, RevisionID: j.Revision, DownloadURL: "/high/exports/" + key, SHA256: media.SHA256, Bytes: media.Bytes, Frames: proof.Frames, Width: proof.Width, Height: proof.Height, Rate: proof.FrameRate, RenderProfile: proof.Profile}
+		x.close()
+		x.last = &windowsDirectTicket{dir: dir, pin: pin, id: j.ID, token: key, media: media, receipt: receipt, docHash: proof.DocumentSHA256, view: v}
+		j.State = "done"
+		j.Receipt = &v
+		j.CaptionPin.TrackJSON = nil
+		return nil
+	}()
+	if err != nil {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		j.CaptionPin.TrackJSON = nil
+		j.State = "failed"
+		j.Error = "Protected native export failed; previous output and original retained."
+		if errors.Is(err, timeline2.ErrReopenJournal) {
+			j.State = "needs-review"
+			j.Error = "Protected output may already exist. Reopen to review; it was not replaced."
+		} else if ctx.Err() != nil || h.closing {
+			j.State = "cancelled"
+			j.Error = ""
+		}
+	}
+}
+func (x *windowsDirectHost) current(h *highWorkspace) *highExportView {
+	t := x.last
+	if t == nil || h.closing || h.active == nil || h.active.Meta.ID != t.view.WorkspaceID || h.active.Captions == nil || h.check() != nil {
+		return nil
+	}
+	head, e := h.active.J.Head()
+	if e != nil || head.RevisionID != t.view.RevisionID || head.WorkspaceID != t.view.WorkspaceID || head.DocumentSHA256 != t.docHash {
+		return nil
+	}
+	doc, e := timeline2.Parse(head.Timeline)
+	if e != nil {
+		return nil
+	}
+	c, e := h.active.Captions.Summary(head.RevisionID, doc.Duration)
+	if e != nil || c.WorkspaceID != t.view.WorkspaceID || c.RevisionID != t.view.RevisionID || c.Cues != 0 || c.CaptionRevisionID != t.view.CaptionRevisionID || c.TrackSHA256 != t.view.CaptionTrackSHA256 {
+		return nil
+	}
+	v := t.view
+	return &v
+}
+func (x *windowsDirectHost) serve(h *highWorkspace, w http.ResponseWriter, r *http.Request) {
+	key := strings.TrimPrefix(r.URL.Path, "/high/exports/")
+	h.mu.Lock()
+	// The native backend has no inline review or stale-revision attachment
+	// fallback. The generated token pins the current complete saved scope.
+	if (r.Method != "GET" && r.Method != "HEAD") || r.URL.RawQuery != "" || len(key) != 43 || x.last == nil || !equal(key, x.last.token) || x.current(h) == nil {
+		h.mu.Unlock()
+		fail(w, 404, "Current protected export unavailable")
+		return
+	}
+	ranges := r.Header.Values("Range")
+	if len(ranges) > 1 || (len(ranges) == 1 && (!strings.HasPrefix(ranges[0], "bytes=") || len(ranges[0]) <= 6 || strings.Contains(ranges[0], ","))) {
+		h.mu.Unlock()
+		fail(w, 416, "One byte range required")
+		return
+	}
+	if x.downloads >= windowsDirectStreams {
+		h.mu.Unlock()
+		fail(w, 429, "Too many active protected downloads")
+		return
+	}
+	t := x.last
+	f, e := t.dir.OpenCommittedDirectDownload(r.Context(), t.id, t.media, t.receipt)
+	if e != nil {
+		h.mu.Unlock()
+		fail(w, 409, "Protected output no longer verified")
+		return
+	}
+	x.downloads++
+	h.wg.Add(1)
+	h.mu.Unlock()
+	defer func() { f.Close(); h.mu.Lock(); x.downloads--; h.mu.Unlock(); h.wg.Done() }()
+	w.Header().Set("Content-Type", "video/mp4")
+	w.Header().Set("Content-Disposition", "attachment; filename=cut-verified.mp4")
+	w.Header().Set("X-CUT-Workspace", t.view.WorkspaceID)
+	w.Header().Set("X-CUT-Revision", t.view.RevisionID)
+	w.Header().Set("X-CUT-Caption-Revision", t.view.CaptionRevisionID)
+	w.Header().Set("X-CUT-Caption-SHA256", t.view.CaptionTrackSHA256)
+	w.Header().Set("X-CUT-Output-SHA256", t.media.SHA256)
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(2 * time.Minute))
+	http.ServeContent(w, r, "cut-verified.mp4", time.Time{}, f)
+}

@@ -195,7 +195,7 @@ func (h *highWorkspace) startRender(w http.ResponseWriter, r *http.Request, o ma
 			fail(w, 409, "Caption scope changed; refresh")
 			return
 		}
-	} else if cp.Sequence > 1 {
+	} else if cp.Sequence > 1 || h.native != nil {
 		fail(w, 409, "Pin the exact saved caption revision before rendering")
 		return
 	}
@@ -203,6 +203,13 @@ func (h *highWorkspace) startRender(w http.ResponseWriter, r *http.Request, o ma
 		if old.Workspace != ws || old.Revision != rev || (old.CaptionPin.CaptionRevisionID != "" && old.CaptionPin.CaptionRevisionID != cp.CaptionRevisionID) {
 			fail(w, 409, "Render request already bound")
 			return
+		}
+		if h.nativeDirect != nil && old.Receipt != nil {
+			now := h.nativeDirect.current(h)
+			if now == nil || now.DownloadURL != old.Receipt.DownloadURL {
+				fail(w, 409, "Protected export is no longer current")
+				return
+			}
 		}
 		jsonBody(w, 200, old.view())
 		return
@@ -214,6 +221,14 @@ func (h *highWorkspace) startRender(w http.ResponseWriter, r *http.Request, o ma
 	d, e := h.active.J.Document()
 	if e != nil {
 		fail(w, 409, "Saved timeline unavailable")
+		return
+	}
+	if h.native != nil {
+		if h.nativeDirect == nil {
+			fail(w, 409, "Native render disabled")
+			return
+		}
+		h.nativeDirect.start(h, w, req, d, cp)
 		return
 	}
 	p, e := d.Plan()
@@ -294,6 +309,13 @@ func (h *highWorkspace) cancelRender(w http.ResponseWriter, o map[string]json.Ra
 		fail(w, 400, "Invalid render scope")
 		return
 	}
+	// Protected native requests cannot disclose historical job metadata from
+	// another workspace or a superseded media revision. Do not prevent an
+	// active, exactly pinned job from being cancelled.
+	if h.nativeDirect != nil && (h.active == nil || !h.pinned(o)) {
+		fail(w, 409, "Current protected workspace required")
+		return
+	}
 	j := h.renderRequests[req]
 	if j == nil {
 		if !h.pinned(o) || h.active == nil || len(h.renderRequests) >= 512 {
@@ -313,7 +335,19 @@ func (h *highWorkspace) cancelRender(w http.ResponseWriter, o map[string]json.Ra
 	} else if j.busy() {
 		j.Cancel()
 	}
-	jsonBody(w, 200, j.view())
+	v := j.view()
+	// Match the protected status route: a completed request remains an
+	// idempotent acknowledgement, but only the live ticket may supply its
+	// receipt. A caption-only change or a later publication retires it.
+	if h.nativeDirect != nil && v.Receipt != nil {
+		current := h.nativeDirect.current(h)
+		if current == nil || current.DownloadURL != v.Receipt.DownloadURL {
+			v.Receipt = nil
+		} else {
+			v.Receipt = current
+		}
+	}
+	jsonBody(w, 200, v)
 }
 func (h *highWorkspace) retire(v *highExport) {
 	if v == nil {
@@ -434,6 +468,14 @@ func (h *highWorkspace) runRender(j *highRender) {
 	j.Receipt = &v
 }
 func (h *highWorkspace) serveExport(w http.ResponseWriter, r *http.Request) {
+	if h.native != nil {
+		if h.nativeDirect == nil {
+			fail(w, 404, "Verified local render unavailable")
+			return
+		}
+		h.nativeDirect.serve(h, w, r)
+		return
+	}
 	key := strings.TrimPrefix(r.URL.Path, "/high/exports/")
 	h.mu.Lock()
 	v := h.exported

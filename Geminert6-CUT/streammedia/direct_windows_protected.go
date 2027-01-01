@@ -184,6 +184,27 @@ type WindowsDirectFixtureOptions struct {
 	Progress func(string, int64, int64)
 }
 
+// AdmitWindowsProtectedDirect is the shared pure clock, geometry and edit
+// gate for the internal native host and protected encoder. It neither opens
+// files nor asserts available storage or a verified source receipt.
+func AdmitWindowsProtectedDirect(d timeline2.Document) (DirectVideoAdmission, error) {
+	limits := DirectOptions{MaxAssetBytes: WindowsDirectFixtureMaxSourceBytes, MaxSpoolBytes: WindowsDirectFixtureMaxSpoolBytes, MaxOutputBytes: WindowsDirectFixtureMaxOutputBytes, MaxFrames: WindowsDirectFixtureMaxFrames, MaxClips: 1, MaxDecodedFrames: WindowsDirectFixtureMaxDecodeWork}
+	a, e := AdmitDirectVideo(d, limits)
+	if e != nil {
+		return DirectVideoAdmission{}, e
+	}
+	p := a.Plan
+	rate := timeline2.Time{Numerator: 30, Denominator: 1}
+	if p.Width != 1280 || p.Height != 720 || p.FrameRate != rate || len(a.SourceIDs) != 1 || len(a.Snapshot.Sources) != 1 || len(p.Visuals) != 1 || len(p.Audio) != 0 || a.styled != nil || a.Snapshot.Sources[0].Video == nil {
+		return DirectVideoAdmission{}, directFail("native fixture admits only one neutral 720p30 silent video clip")
+	}
+	v := a.Snapshot.Sources[0].Video
+	if v.FrameCount > WindowsDirectFixtureMaxFrames || a.DecodeFrames > limits.MaxDecodedFrames-2*p.Frames {
+		return DirectVideoAdmission{}, directFail("native direct fixture decode work exceeds bound")
+	}
+	return a, nil
+}
+
 // Qualified Windows 720p30 silent direct render candidate. All external
 // writes are through bounded Go writers, with stderr bounded by directRun.
 // No writable pathname, generic DirectResult, recursive cleanup, non-neutral
@@ -202,22 +223,12 @@ func RenderWindowsProtectedDirectVideo(ctx context.Context, t DirectTools, d tim
 	if e != nil {
 		return nil, e
 	}
-	limits := DirectOptions{MaxAssetBytes: WindowsDirectFixtureMaxSourceBytes, MaxSpoolBytes: WindowsDirectFixtureMaxSpoolBytes, MaxOutputBytes: WindowsDirectFixtureMaxOutputBytes, MaxFrames: WindowsDirectFixtureMaxFrames, MaxClips: 1, MaxDecodedFrames: WindowsDirectFixtureMaxDecodeWork}
-	a, e := AdmitDirectVideo(d, limits)
+	a, e := AdmitWindowsProtectedDirect(d)
 	if e != nil {
 		return nil, e
 	}
-	p := a.Plan
-	rate := timeline2.Time{Numerator: 30, Denominator: 1}
-	if p.Width != 1280 || p.Height != 720 || p.FrameRate != rate || len(a.SourceIDs) != 1 || len(a.Snapshot.Sources) != 1 || len(p.Visuals) != 1 || len(p.Audio) != 0 || a.styled != nil || a.Snapshot.Sources[0].Video == nil {
-		return nil, directFail("native fixture admits only one neutral 720p30 silent video clip")
-	}
-	s := a.Snapshot.Sources[0]
-	v := *s.Video
-	cut := p.Visuals[0]
-	if v.FrameCount > WindowsDirectFixtureMaxFrames || a.DecodeFrames > limits.MaxDecodedFrames-2*p.Frames {
-		return nil, directFail("native direct fixture decode work exceeds bound")
-	}
+	p, s, cut := a.Plan, a.Snapshot.Sources[0], a.Plan.Visuals[0]
+	v, rate := *s.Video, p.FrameRate
 	var original, receipt timeline2.HighAssetFile
 	for _, x := range manifest {
 		if x.Name == "original.mp4" {
@@ -227,7 +238,7 @@ func RenderWindowsProtectedDirectVideo(ctx context.Context, t DirectTools, d tim
 			receipt = x
 		}
 	}
-	if len(manifest) != 2 || original.Bytes < 1 || original.Bytes > limits.MaxAssetBytes || !validDigest(original.SHA256) || !validDigest(receipt.SHA256) {
+	if len(manifest) != 2 || original.Bytes < 1 || original.Bytes > WindowsDirectFixtureMaxSourceBytes || !validDigest(original.SHA256) || !validDigest(receipt.SHA256) {
 		return nil, directFail("exact original-only asset evidence required")
 	}
 	free, e := jobs.AvailableBytes()
@@ -264,7 +275,7 @@ func RenderWindowsProtectedDirectVideo(ctx context.Context, t DirectTools, d tim
 		}
 	}
 	step("source-verification", 1, 1)
-	spool, e := jobs.BeginAnnexSpool(limits.MaxSpoolBytes)
+	spool, e := jobs.BeginAnnexSpool(WindowsDirectFixtureMaxSpoolBytes)
 	if e != nil {
 		return nil, e
 	}
@@ -285,7 +296,7 @@ func RenderWindowsProtectedDirectVideo(ctx context.Context, t DirectTools, d tim
 	if e != nil {
 		return nil, e
 	}
-	out, e := exports.BeginExportStage(o.OutputID, limits.MaxOutputBytes)
+	out, e := exports.BeginExportStage(o.OutputID, WindowsDirectFixtureMaxOutputBytes)
 	if e != nil {
 		sp.Close()
 		return nil, e

@@ -187,7 +187,15 @@ func (p *windowsHighProject) Usage() (int64, error) {
 	if err := p.Check(); err != nil {
 		return 0, err
 	}
-	return p.assets.MeasureAssets(highMaxProject)
+	assets, e := p.assets.MeasureAssets(highMaxProject)
+	if e != nil {
+		return 0, e
+	}
+	_, retained, e := p.directFootprint()
+	if e != nil || assets > highMaxProject-retained {
+		return 0, errors.New("native project storage unavailable")
+	}
+	return assets + retained, nil
 }
 func (p *windowsHighProject) LoadRecord(ctx context.Context, src timeline2.Source) (*highRecord, error) {
 	if !assetID.MatchString(src.AssetID) {
