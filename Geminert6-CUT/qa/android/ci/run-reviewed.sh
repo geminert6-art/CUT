@@ -10,8 +10,14 @@ repo="${GITHUB_REPOSITORY:-}"
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted &&
    "${repo,,}" == geminert6-art/cut && "${CUT_CI_PUBLIC:-}" == true &&
    -n "${GITHUB_ACTOR:-}" && "$GITHUB_ACTOR" == "${GITHUB_REPOSITORY_OWNER:-}" &&
-   "${GITHUB_EVENT_NAME:-}" == workflow_dispatch && "${RUNNER_OS:-}" == Linux &&
-   "${RUNNER_ARCH:-}" == X64 ]] || fail 'Refusing Android CI outside approved public standard hosted CUT workflow.'
+   "${RUNNER_OS:-}" == Linux && "${RUNNER_ARCH:-}" == X64 ]] || fail 'Refusing Android CI outside approved public standard hosted CUT workflow.'
+case "${GITHUB_EVENT_NAME:-}" in
+  workflow_dispatch) ;; # Existing manual scopes unchanged.
+  push) [[ "${CUT_QA_MODE:-}" == color-pilot-files ]] &&
+    python3 -B "$HERE/../../ci/reviewed_auto_scope.py" color-pilot-files --full ||
+    fail 'Refusing unreviewed automatic Android Color Pilot scope.' ;;
+  *) fail 'Refusing unapproved Android CI event.' ;;
+esac
 [[ "$(uname -m)" == x86_64 ]] || fail 'Expected Linux x86_64 hosted runner.'
 grep -Eq '^ID=ubuntu$' /etc/os-release && grep -Eq '^VERSION_ID="24\.04"$' /etc/os-release || fail 'Expected Ubuntu 24.04 hosted runner.'
 : "${RUNNER_TEMP:?Hosted runner temp required}"; : "${GITHUB_WORKSPACE:?Exact reviewed checkout required}"; : "${GITHUB_SHA:?Reviewed commit required}"

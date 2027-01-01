@@ -21,14 +21,19 @@ on:
           - software-pair-cube3d
           - software-pair-cube3d-ui
           - color-pilot-files
+  workflow_call:
+    inputs:
+      qualification_mode:
+        type: string
+        required: true
 permissions:
   contents: read
 concurrency:
-  group: ${{ inputs.qualification_mode == 'color-pilot-files' && 'cut-android-native-color-pilot-files-qualification' || inputs.qualification_mode == 'software-pair-cube3d-ui' && 'cut-android-native-cube3d-editor-qualification' || inputs.qualification_mode == 'software-pair-cube3d' && 'cut-android-native-cube3d-qualification' || inputs.qualification_mode == 'software-pair-look-ui' && 'cut-android-native-curve-editor-qualification' || inputs.qualification_mode == 'software-pair-look' && 'cut-android-native-curve-qualification' || inputs.qualification_mode == 'software-pair-ui' && 'cut-android-native-paired-editor-qualification' || inputs.qualification_mode == 'software-pair' && 'cut-android-native-paired-av-qualification' || 'cut-android-native-qualification' }}
-  cancel-in-progress: true
+  group: ${{ (github.repository == 'geminert6-art/CUT' && github.event.repository.private == false && github.actor == github.repository_owner && ((github.event_name == 'workflow_dispatch' && startsWith(github.workflow_ref, 'geminert6-art/CUT/.github/workflows/android-native-qualification.yml@')) || (github.event_name == 'push' && github.ref == 'refs/heads/ci/high-profile-qualification-20270101' && github.triggering_actor == github.repository_owner && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.event.after == github.sha && github.workflow_ref == 'geminert6-art/CUT/.github/workflows/cut-reviewed-android-auto.yml@refs/heads/ci/high-profile-qualification-20270101' && inputs.qualification_mode == 'color-pilot-files'))) && (inputs.qualification_mode == 'color-pilot-files' && 'cut-android-native-color-pilot-files-qualification' || inputs.qualification_mode == 'software-pair-cube3d-ui' && 'cut-android-native-cube3d-editor-qualification' || inputs.qualification_mode == 'software-pair-cube3d' && 'cut-android-native-cube3d-qualification' || inputs.qualification_mode == 'software-pair-look-ui' && 'cut-android-native-curve-editor-qualification' || inputs.qualification_mode == 'software-pair-look' && 'cut-android-native-curve-qualification' || inputs.qualification_mode == 'software-pair-ui' && 'cut-android-native-paired-editor-qualification' || inputs.qualification_mode == 'software-pair' && 'cut-android-native-paired-av-qualification' || 'cut-android-native-qualification') || format('cut-android-refused-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.repository == 'geminert6-art/CUT' && github.event.repository.private == false && github.actor == github.repository_owner && github.event_name == 'workflow_dispatch' && startsWith(github.workflow_ref, 'geminert6-art/CUT/.github/workflows/android-native-qualification.yml@') }}
 jobs:
   native-emulator:
-    if: github.repository == 'geminert6-art/CUT' && github.event.repository.private == false && github.actor == github.repository_owner
+    if: github.repository == 'geminert6-art/CUT' && github.event.repository.private == false && github.actor == github.repository_owner && ((github.event_name == 'workflow_dispatch' && startsWith(github.workflow_ref, 'geminert6-art/CUT/.github/workflows/android-native-qualification.yml@')) || (github.event_name == 'push' && github.ref == 'refs/heads/ci/high-profile-qualification-20270101' && github.triggering_actor == github.repository_owner && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.event.after == github.sha && github.workflow_ref == 'geminert6-art/CUT/.github/workflows/cut-reviewed-android-auto.yml@refs/heads/ci/high-profile-qualification-20270101' && inputs.qualification_mode == 'color-pilot-files'))
     runs-on: ubuntu-24.04
     timeout-minutes: 95
     env:
@@ -42,7 +47,15 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 1
+          fetch-depth: ${{ github.event_name == 'push' && 2 || 1 }}
+      - name: Refuse unreviewed automatic Android source before provisioning
+        if: github.event_name == 'push'
+        shell: bash
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          python3 -B Geminert6-CUT/qa/ci/reviewed_auto_scope.py color-pilot-files --full
+          python3 -B Geminert6-CUT/qa/ci/test_reviewed_auto_scope.py
       - name: Build and sign disposable synthetic QA pair; run actual native guest gate
         shell: bash
         run: bash Geminert6-CUT/qa/android/ci/run-reviewed.sh

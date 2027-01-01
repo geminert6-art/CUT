@@ -1,7 +1,9 @@
 """Seed only the exact original synthetic documents on the new private CI emulator.
 Testable host adapter; no document-provider bypass or user storage access.
 """
-import argparse,hashlib,json,os,pathlib,re,subprocess,time
+import argparse,hashlib,json,os,pathlib,re,subprocess,sys,time
+sys.path.insert(0,str(pathlib.Path(__file__).resolve().parents[4]/"qa/ci"))
+from reviewed_auto_scope import authorized_push
 
 PRIMARY="/storage/emulated/0"
 DOWNLOAD=PRIMARY+"/Download"
@@ -98,7 +100,8 @@ def main():
     # This CLI can only act within this precise hosted private emulator job.
     need(e.get("GITHUB_ACTIONS")=="true" and e.get("RUNNER_ENVIRONMENT")=="github-hosted" and e.get("GITHUB_REPOSITORY","").lower()=="geminert6-art/cut"
       and e.get("CUT_CI_PUBLIC")=="true" and bool(e.get("GITHUB_ACTOR")) and e.get("GITHUB_ACTOR")==e.get("GITHUB_REPOSITORY_OWNER")
-      and e.get("GITHUB_EVENT_NAME")=="workflow_dispatch" and e.get("RUNNER_OS")=="Linux" and e.get("RUNNER_ARCH")=="X64"
+      and (e.get("GITHUB_EVENT_NAME")=="workflow_dispatch" or authorized_push("color-pilot-files",e))
+      and e.get("RUNNER_OS")=="Linux" and e.get("RUNNER_ARCH")=="X64"
       and e.get("CUT_QA_MODE")=="color-pilot-files" and e.get("CUT_QA_SERIAL")==SERIAL and e.get("ADB_SERVER_SOCKET")=="tcp:localhost:5038")
     need(w.is_absolute() and runner.is_absolute() and w.parent==runner and re.fullmatch(r"cut-android-ci\.[A-Za-z0-9]{8}",w.name)
       and w.is_dir() and not w.is_symlink() and a.trace.parent==w/"qualification" and not a.trace.parent.is_symlink()

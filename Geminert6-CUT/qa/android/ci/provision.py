@@ -18,6 +18,8 @@ import sys
 import tempfile
 
 HERE=pathlib.Path(__file__).resolve().parent
+sys.path.insert(0,str(HERE.parents[1]/"ci"))
+from reviewed_auto_scope import authorized_push
 LOCK=HERE/"pins.json"
 EXPECTED={
     "go":("go","tgz"),
@@ -244,7 +246,7 @@ def hosted_guard():
             os.environ.get("CUT_CI_PUBLIC")=="true" and
             os.environ.get("GITHUB_ACTOR")==os.environ.get("GITHUB_REPOSITORY_OWNER") and
             bool(os.environ.get("GITHUB_ACTOR")) and
-            os.environ.get("GITHUB_EVENT_NAME")=="workflow_dispatch" and
+            (os.environ.get("GITHUB_EVENT_NAME")=="workflow_dispatch" or authorized_push("color-pilot-files")) and
             os.environ.get("RUNNER_OS")=="Linux" and os.environ.get("RUNNER_ARCH")=="X64" and
             platform.system()=="Linux" and platform.machine()=="x86_64")
 

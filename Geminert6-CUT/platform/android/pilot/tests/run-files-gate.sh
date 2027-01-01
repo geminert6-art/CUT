@@ -7,8 +7,13 @@ HERE="$(cd -- "$(dirname -- "$0")" && pwd -P)"
 [[ "${GITHUB_ACTIONS:-}" == true && "${RUNNER_ENVIRONMENT:-}" == github-hosted &&
    "${GITHUB_REPOSITORY,,}" == geminert6-art/cut && "${CUT_CI_PUBLIC:-}" == true &&
    "${GITHUB_ACTOR:-}" == "${GITHUB_REPOSITORY_OWNER:-}" && -n "${GITHUB_ACTOR:-}" &&
-   "${GITHUB_EVENT_NAME:-}" == workflow_dispatch && "${RUNNER_OS:-}" == Linux && "${RUNNER_ARCH:-}" == X64 &&
+   "${RUNNER_OS:-}" == Linux && "${RUNNER_ARCH:-}" == X64 &&
    "${CUT_QA_MODE:-}" == color-pilot-files && "${CUT_QA_SERIAL:-}" == emulator-5584 && "${ADB_SERVER_SOCKET:-}" == tcp:localhost:5038 ]]
+case "${GITHUB_EVENT_NAME:-}" in
+  workflow_dispatch) ;;
+  push) python3 -B "$HERE/../../../../qa/ci/reviewed_auto_scope.py" color-pilot-files ;;
+  *) exit 1 ;;
+esac
 : "${CUT_QA_ADB:?}" "${CUT_QA_APP:?}" "${CUT_QA_TEST:?}" "${CUT_QA_APP_SHA256:?}" "${CUT_QA_TEST_SHA256:?}" "${CUT_QA_REPORT:?}"
 : "${CUT_FILES_FIXTURES:?}" "${CUT_FILES_FIXTURE_REPORT:?}" "${RUNNER_TEMP:?}"
 [[ "$CUT_QA_ADB" = /* && -x "$CUT_QA_ADB" && "$CUT_QA_REPORT" == "$RUNNER_TEMP"/cut-android-ci.*/qualification && ! -e "$CUT_QA_REPORT" ]]

@@ -1,0 +1,17 @@
+name: CUT reviewed automatic android qualification
+# An explicit reviewed marker change is required; provisioning this workflow
+# or ordinary unrelated source changes do not dispatch a qualification.
+on:
+  push:
+    branches:
+      - 'ci/high-profile-qualification-20270101'
+    paths:
+      - 'Geminert6-CUT/qa/ci/requests/android-color-pilot-files.request'
+permissions:
+  contents: read
+jobs:
+  qualification:
+    if: github.repository == 'geminert6-art/CUT' && github.event.repository.private == false && github.actor == github.repository_owner && github.event_name == 'push' && github.ref == 'refs/heads/ci/high-profile-qualification-20270101' && github.triggering_actor == github.repository_owner && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.event.after == github.sha
+    uses: ./.github/workflows/android-native-qualification.yml
+    with:
+      qualification_mode: 'color-pilot-files'

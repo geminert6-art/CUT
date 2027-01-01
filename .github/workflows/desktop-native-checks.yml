@@ -13,28 +13,48 @@ on:
           - windows-experimental-build
         default: windows
         required: true
+  workflow_call:
+    inputs:
+      targets:
+        type: string
+        required: true
 permissions:
   contents: read
 concurrency:
-  group: ${{ inputs.targets == 'windows-experimental-build' && 'cut-windows-experimental-build-only' || inputs.targets == 'windows-trim-installed' && 'cut-windows-trim-installed-host-qualification' || inputs.targets == 'linux-long-software' && 'cut-linux-long-software-qualification' || 'cut-desktop-host-qualification' }}
-  cancel-in-progress: true
+  group: ${{ (github.repository == 'geminert6-art/CUT' && github.event.repository.private == false && github.actor == github.repository_owner && ((github.event_name == 'workflow_dispatch' && startsWith(github.workflow_ref, 'geminert6-art/CUT/.github/workflows/desktop-native-checks.yml@')) || (github.event_name == 'push' && github.ref == 'refs/heads/ci/high-profile-qualification-20270101' && github.triggering_actor == github.repository_owner && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.event.after == github.sha && github.workflow_ref == 'geminert6-art/CUT/.github/workflows/cut-reviewed-windows-auto.yml@refs/heads/ci/high-profile-qualification-20270101' && inputs.targets == 'windows'))) && (inputs.targets == 'windows-experimental-build' && 'cut-windows-experimental-build-only' || inputs.targets == 'windows-trim-installed' && 'cut-windows-trim-installed-host-qualification' || inputs.targets == 'linux-long-software' && 'cut-linux-long-software-qualification' || 'cut-desktop-host-qualification') || format('cut-windows-refused-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.repository == 'geminert6-art/CUT' && github.event.repository.private == false && github.actor == github.repository_owner && github.event_name == 'workflow_dispatch' && startsWith(github.workflow_ref, 'geminert6-art/CUT/.github/workflows/desktop-native-checks.yml@') }}
 jobs:
   host:
-    if: github.repository == 'geminert6-art/CUT' && github.event.repository.private == false && github.actor == github.repository_owner && inputs.targets != 'linux-long-software' && inputs.targets != 'windows-trim-installed' && inputs.targets != 'windows-experimental-build'
+    if: github.repository == 'geminert6-art/CUT' && github.event.repository.private == false && github.actor == github.repository_owner && (((github.event_name == 'workflow_dispatch' && startsWith(github.workflow_ref, 'geminert6-art/CUT/.github/workflows/desktop-native-checks.yml@')) && inputs.targets != 'linux-long-software' && inputs.targets != 'windows-trim-installed' && inputs.targets != 'windows-experimental-build') || (github.event_name == 'push' && github.ref == 'refs/heads/ci/high-profile-qualification-20270101' && github.triggering_actor == github.repository_owner && github.event.created == false && github.event.deleted == false && github.event.forced == false && github.event.after == github.sha && github.workflow_ref == 'geminert6-art/CUT/.github/workflows/cut-reviewed-windows-auto.yml@refs/heads/ci/high-profile-qualification-20270101' && inputs.targets == 'windows'))
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.targets == 'all' && '["ubuntu-24.04","windows-2025","macos-26","macos-26-intel"]' || '["windows-2025"]') }}
+        os: ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.targets == 'all' && '["ubuntu-24.04","windows-2025","macos-26","macos-26-intel"]' || '["windows-2025"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 50
     env:
       GOTOOLCHAIN: local
       PYTHONDONTWRITEBYTECODE: '1'
+      CUT_CI_TARGET: ${{ inputs.targets }}
+      GIT_CONFIG_COUNT: ${{ github.event_name == 'push' && '1' || '0' }}
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'push' && 2 || 1 }}
+      - name: Refuse unreviewed automatic Windows source before provisioning
+        if: github.event_name == 'push'
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & py -3.12 -B Geminert6-CUT/qa/ci/reviewed_auto_scope.py windows --full
+          if ($LASTEXITCODE -ne 0) { throw 'Reviewed automatic Windows source refused.' }
+          & py -3.12 -B Geminert6-CUT/qa/ci/test_reviewed_auto_scope.py
+          if ($LASTEXITCODE -ne 0) { throw 'Reviewed automatic Windows scope tests failed.' }
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: '1.27.5'
@@ -622,7 +642,7 @@ jobs:
 
 
   long_software:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'geminert6-art/CUT' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.targets == 'linux-long-software'
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.workflow_ref, 'geminert6-art/CUT/.github/workflows/desktop-native-checks.yml@') && github.repository == 'geminert6-art/CUT' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.targets == 'linux-long-software'
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     env:
@@ -693,7 +713,7 @@ jobs:
     # Separate owner-dispatched mode. It deliberately does not use account
     # creation/impersonation, ACL rewrites, self-hosted runners, or the existing
     # core and long test paths as a substitute for installed-host evidence.
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'geminert6-art/CUT' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.targets == 'windows-trim-installed'
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.workflow_ref, 'geminert6-art/CUT/.github/workflows/desktop-native-checks.yml@') && github.repository == 'geminert6-art/CUT' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.targets == 'windows-trim-installed'
     runs-on: windows-2025
     timeout-minutes: 35
     env:
@@ -731,7 +751,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Windows installed-host qualification failed or was refused. No release or native launcher certification.' }
   windows-experimental-build-only:
     # Separate owner-dispatched build-only artifact, no generated PE execution.
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'geminert6-art/CUT' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.targets == 'windows-experimental-build'
+    if: github.event_name == 'workflow_dispatch' && startsWith(github.workflow_ref, 'geminert6-art/CUT/.github/workflows/desktop-native-checks.yml@') && github.repository == 'geminert6-art/CUT' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.targets == 'windows-experimental-build'
     runs-on: windows-2025
     timeout-minutes: 25
     env:
