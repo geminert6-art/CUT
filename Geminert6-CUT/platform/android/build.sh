@@ -143,7 +143,7 @@ if [[ "$CUBE3D" == 1 || "$CUBE_UI" == 1 || "$PILOT" == 1 ]];then java_src+=("$HE
 if [[ "$PAIR_LOOK" == 1 || "$LOOK_UI" == 1 || "$PILOT" == 1 ]];then java_src+=("$HERE/tests/look/SoftwareCurve1D.java" "$HERE/tests/qaapp/PairedCurveRender.java");fi
 if [[ "$QA_EDITOR" == 1 ]];then java_src+=("$HERE/tests/qaapp/SoftwareUiFixtureProvider.java");fi
 if [[ "$PAIR_EDITOR" == 1 ]];then java_src+=("$HERE/tests/qaapp/PairEditorActivity.java" "$HERE/tests/qaapp/PairEditorFiles.java" "$HERE/tests/qaapp/PairEditorFixtureProvider.java");fi
-if [[ "$LOOK_UI" == 1 || "$CUBE_UI" == 1 || "$PILOT" == 1 ]];then java_src+=("$HERE/tests/qaapp/PairEditorFiles.java" "$HERE/tests/lookui/LookEditorActivity.java" "$HERE/tests/lookui/LookEditorStore.java");fi
+if [[ "$LOOK_UI" == 1 || "$CUBE_UI" == 1 || "$PILOT" == 1 ]];then java_src+=("$HERE/tests/qaapp/PairEditorFiles.java" "$HERE/tests/lookui/LookEditorActivity.java" "$HERE/tests/lookui/LookEditorStore.java" "$HERE/tests/lookui/PairedReviewPlayer.java" "$HERE/tests/lookui/ReviewLeaseTicket.java");fi
 if [[ "$LOOK_UI" == 1 || "$CUBE_UI" == 1 ]];then java_src+=("$HERE/tests/lookui/LookEditorFixtureProvider.java");fi
 if [[ "$PILOT" == 1 ]];then java_src+=("$HERE/pilot/LookEditorRecipe.java" "$HERE/pilot/PilotCubeKind.java");fi
 if [[ "$LOOK_UI" == 1 ]];then java_src+=("$HERE/tests/lookui/LookEditorRecipe.java");fi

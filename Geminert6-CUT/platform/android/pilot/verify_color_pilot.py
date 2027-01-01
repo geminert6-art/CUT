@@ -59,7 +59,7 @@ def verify(bt,apk,pilot,signed=False):
         require(not any(n.startswith("assets/") for n in names),"no fixture or user asset in pilot/ordinary")
         dex=b"".join(z.read(n) for n in names if re.fullmatch(r"classes[0-9]*\.dex",n))
         require((b"Paired Color Pilot" in dex)==pilot,"visible Color Pilot desk entry in wrong build")
-        for cls in ("SoftwareCurve1D","SoftwareCube3D","PairedCurveRender","Cube3DRender","PilotCubeKind","LookEditorActivity","LookEditorStore","LookEditorRecipe"):
+        for cls in ("SoftwareCurve1D","SoftwareCube3D","PairedCurveRender","Cube3DRender","PilotCubeKind","LookEditorActivity","LookEditorStore","LookEditorRecipe","PairedReviewPlayer","ReviewLeaseTicket"):
             require((("Lorg/geminert6/cut/"+cls+";").encode() in dex)==pilot,"grade/pilot classes in wrong build")
         for cls in ("LookEditorFixtureProvider","PairEditorFixtureProvider","PairEditorActivity","SoftwareUiFixtureProvider","LookEditorQualification",
                     "Cube3DEditorQualification","PairedCube3DQualification","PairedLookQualification","NativeQualification","PairedAvQualification"):

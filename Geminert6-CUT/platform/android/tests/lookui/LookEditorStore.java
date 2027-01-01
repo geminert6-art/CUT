@@ -134,6 +134,47 @@ final class LookEditorStore {
         commit("grade.json",e,stop);Edit found=edit(p);need(found!=null&&found.token.equals(e.getString("token")));return found;
         }
     }
+    /** Playback owns a verified read-only private descriptor, never a
+     * caller path, URI, broad grant or mutable rendered copy. */
+    static final class ReviewLease implements AutoCloseable {
+        final File file;final HighProfileVideoRenderer.OwnedFd owned;final long bytes,frames;
+        private boolean closed;
+        ReviewLease(File f,HighProfileVideoRenderer.OwnedFd fd,long n){file=f;owned=fd;bytes=fd.initial.st_size;frames=n;}
+        FileDescriptor descriptor()throws Exception{check();return owned.fd;}
+        void check()throws Exception{need(!closed);HighPairNative.stillNamesFile(owned,file);}
+        @Override public void close()throws Exception{
+            if(!closed){try{check();}finally{closed=true;owned.close();}}
+        }
+    }
+    ReviewLease openReview(HighPairProject p,String expectedReceipt,AtomicBoolean stop)throws Exception{
+        synchronized(STATE_LOCK){
+            need(HighProfileQaBuild.COLOR_PILOT&&p!=null);NativeMedia.check(stop);
+            JSONObject s=state(p);HighPairProject persisted=current();
+            need(persisted!=null);JSONObject current=state(persisted);
+            need(s.getString("id").equals(current.getString("id"))&&s.getString("revision").equals(current.getString("revision")));
+            File f;long bound,exact=-1,frames;String expected;
+            if(expectedReceipt==null){
+                JSONObject paths=new JSONObject(p.files(s.getString("revision")));
+                f=new File(paths.getString("Original"));bound=HighPairNative.LIMIT;expected=s.getString("originalSha");frames=s.getLong("frames");
+            }else{
+                JSONObject r=receipt();need(r!=null&&expectedReceipt.equals(r.toString()));
+                f=verify(p,r,stop);JSONObject pair=pair(r);bound=PairEditorFiles.OUT_LIMIT;exact=pair.getLong("bytes");expected=pair.getString("sha");frames=pair.getLong("frames");
+            }
+            HighProfileVideoRenderer.OwnedFd held=HighProfileVideoRenderer.OwnedFd.open(root,f,false);
+            boolean keep=false;
+            try{
+                long size=held.initial.st_size;need(size>=1&&size<=bound&&(exact<0||exact==size));
+                need(Os.lseek(held.fd,0,OsConstants.SEEK_SET)==0);
+                String digest=HighProfilePendingReceipt.digest(new ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(held.fd)),size,stop);
+                need(expected.equals(digest)&&Os.lseek(held.fd,0,OsConstants.SEEK_SET)==0);
+                HighPairNative.stillNamesFile(held,f);
+                need(s.getString("revision").equals(state(p).getString("revision")));
+                if(expectedReceipt!=null){JSONObject r=receipt();need(r!=null&&expectedReceipt.equals(r.toString())&&verify(p,r,stop).equals(f));}
+                NativeMedia.check(stop);HighPairNative.stillNamesFile(held,f);
+                keep=true;return new ReviewLease(f,held,frames);
+            }finally{if(!keep)held.close();}
+        }
+    }
     JSONObject receipt()throws Exception{return read("look-result.json");}
     static JSONObject pair(JSONObject r)throws Exception{
         need(r!=null&&r.length()==4&&r.getInt("v")==1&&r.getString("token").matches("[0-9a-f]{64}")

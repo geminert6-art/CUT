@@ -29,9 +29,11 @@ public final class LookEditorActivity extends Activity {
     private LinearLayout body;private TextView status,selection,recipe,amount;
     private Button enter,source,pick,pick3,zero,half,full,apply,render,save,discard,cancel;
     private AlertDialog discardDialog;
+    private PairedReviewPlayer review;
+    private Button reviewSource,reviewOutput,reviewStop;
     interface Task<T>{T run()throws Exception;}interface Result<T>{void use(T r)throws Exception;}
     private <T> void work(String stage,Task<T> task,Result<T> result){
-        if(dead||busy)return;busy=true;stop.set(false);documentStop=new CancellationSignal();status.setText(stage);sync();
+        if(dead||busy)return;if(review!=null)review.clear();busy=true;stop.set(false);documentStop=new CancellationSignal();status.setText(stage);sync();
         IO.execute(()->{try{T value=task.run();handler.post(()->{if(dead)return;busy=false;
             try{result.use(value);}catch(Exception e){error(e);}sync();});}
             catch(Exception e){handler.post(()->{if(dead)return;busy=false;error(e);sync();});}});
@@ -59,6 +61,24 @@ public final class LookEditorActivity extends Activity {
         enter=button(PILOT?"Enter isolated software Color Pilot":"Enter software look lab","enter",this::activate);
         source=button("Open local MP4 · fixed linked trim…","source",()->picker(SOURCE));
         selection=label("No source","selection",16,0xfff4f4ef);
+        if(PILOT){
+            label("Review media","review-title",18,0xfff4f4ef).setTypeface(Typeface.DEFAULT,Typeface.BOLD);
+            label("Original plays the full ungraded source. A verified render plays the actual saved edit. No live grade or precise seeking.","review-hint",13,0xffc3c5ba);
+            PairedReviewPlayer.AspectSurface view=new PairedReviewPlayer.AspectSurface(this);
+            view.setTag("review-surface");view.setContentDescription("Private media review picture");
+            FrameLayout viewport=new FrameLayout(this);
+            body.addView(viewport,new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+            viewport.addView(view,new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.WRAP_CONTENT));
+            TextView cover=new TextView(this);cover.setTag("review-cover");cover.setText("PRIVATE REVIEW");cover.setGravity(Gravity.CENTER);
+            cover.setTextSize(12);cover.setLetterSpacing(.13f);cover.setTextColor(0xff8d9185);cover.setBackgroundColor(0xff101210);
+            viewport.addView(cover,new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,ViewGroup.LayoutParams.MATCH_PARENT));
+            TextView reviewStatus=label(PairedReviewPlayer.READY,"review-status",14,0xffffcf86);
+            reviewStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            reviewSource=button("Play full original","review-source",()->startReview(false));
+            reviewOutput=button("Play verified render","review-output",()->startReview(true));
+            reviewStop=button("Stop review","review-stop",()->review.clear());
+            review=new PairedReviewPlayer(view,reviewStatus,cover,IO,this::sync);
+        }
         pick=button("Select local "+(PILOT?"1D":LOOK_NAME)+" .cube…","curve",()->picker(LUT));
         if(PILOT)pick3=button("Select local 3D .cube…","curve3",()->picker(LUT3));
         recipe=label("No curve selected","recipe",15,0xffc3c5ba);
@@ -84,9 +104,20 @@ public final class LookEditorActivity extends Activity {
             status.setText(stale?"Recovered stale render. Discard the rendered copy to continue.":output!=null?"Recovered verified grade and both tracks.":committed!=null?"Recovered saved grade and linked trim.":project!=null?"Recovered linked trim. Select a .cube.":"Ready; choose one local MP4.");});
     }
     private void restoreFields(){draft=committed==null?null:committed.raw.clone();draftKind=committed==null?null:committed.recipe.kind;strength=committed==null?50:committed.strength;}
-    private void change(int i){strength=i;sync();}
+    private void change(int i){if(review!=null)review.clear();strength=i;sync();}
     private boolean dirty(){return draft!=null&&(committed==null||strength!=committed.strength||!Arrays.equals(draft,committed.raw));}
-    private void sync(){if(status==null)return;boolean idle=!busy&&waiting==0&&!dead,edit=idle&&ready&&project!=null&&output==null;
+    private void startReview(boolean verified){
+        if(review==null||!ready||busy||waiting!=0||dead||!review.canStart()||project==null||(verified&&(output==null||stale)))return;
+        final HighPairProject selected=project;final LookEditorStore current=store;
+        final String expected=verified?output.toString():null;
+        review.start(verified,flag->current.openReview(selected,expected,flag));
+    }
+    private void sync(){if(status==null)return;boolean baseIdle=!busy&&waiting==0&&!dead,idle=baseIdle&&(review==null||!review.active()),edit=idle&&ready&&project!=null&&output==null;
+        if(review!=null){
+            reviewSource.setEnabled(baseIdle&&ready&&project!=null&&review.canStart());
+            reviewOutput.setEnabled(baseIdle&&ready&&project!=null&&output!=null&&!stale&&review.canStart());
+            reviewStop.setEnabled(!dead&&review.active());
+        }
         boolean selected=draft!=null;
         enter.setEnabled(idle&&!ready);source.setEnabled(idle&&ready&&project==null&&output==null);pick.setEnabled(edit);if(pick3!=null)pick3.setEnabled(edit);
         zero.setEnabled(edit&&selected);half.setEnabled(edit&&selected);full.setEnabled(edit&&selected);zero.setSelected(strength==0);half.setSelected(strength==50);full.setSelected(strength==100);
@@ -100,6 +131,7 @@ public final class LookEditorActivity extends Activity {
     }
     private void picker(int op){
         if(!ready||busy||waiting!=0||dead||(op==SOURCE&&project!=null)||((op==LUT||op==LUT3)&&(project==null||output!=null))||(op==LUT3&&!PILOT)||(op==SAVE&&(output==null||stale)))return;
+        if(review!=null)review.clear();
         Intent i=new Intent(op==SAVE?Intent.ACTION_CREATE_DOCUMENT:Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
             .setType(op==LUT||op==LUT3?"*/*":"video/mp4").putExtra(Intent.EXTRA_LOCAL_ONLY,true).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         if(op==SAVE)i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION).putExtra(Intent.EXTRA_TITLE,"CUT-graded.mp4");
@@ -139,5 +171,8 @@ public final class LookEditorActivity extends Activity {
         // A test teardown never races the serialized source or render writer.
         IO.submit(()->{}).get(90,java.util.concurrent.TimeUnit.SECONDS);
     }
-    @Override protected void onDestroy(){dead=true;stop.set(true);documentStop.cancel();handler.removeCallbacksAndMessages(null);super.onDestroy();}
+    @Override protected void onResume(){super.onResume();if(review!=null)review.foreground(true);}
+    @Override protected void onPause(){if(review!=null)review.foreground(false);super.onPause();}
+    @Override public void onConfigurationChanged(android.content.res.Configuration config){super.onConfigurationChanged(config);if(review!=null)review.clear();}
+    @Override protected void onDestroy(){dead=true;if(review!=null)review.destroy();stop.set(true);documentStop.cancel();handler.removeCallbacksAndMessages(null);super.onDestroy();}
 }

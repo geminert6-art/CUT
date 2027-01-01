@@ -32,8 +32,8 @@ public final class FilesQualification extends Instrumentation {
     // Only the actual sidebar list owns a storage-root row. The current
     // directory breadcrumb/title may also say "Downloads".
     private static final String ROOTS_LIST=DOCS+":id/roots_list";
-    private static final String[] PHASES={"opt-in","actual-chooser-cancel","local-source","wrong-kind-refused","nonunit-refused",
-        "1d-half-save","1d-full-save","3d-half-save","3d-full-save","desk-reopen","cleanup"};
+    private static final String[] PHASES={"opt-in","actual-chooser-cancel","local-source","original-review","wrong-kind-refused","nonunit-refused",
+        "1d-half-review","1d-half-save","1d-full-save","3d-half-save","3d-full-save","desk-reopen","cleanup"};
     private Activity desk,lab;private volatile Activity openedLab;
     private String step="stage-entry",documentWaitReason="document-row-not-observed";
     private UiAutomation ui;private int phase;
@@ -83,8 +83,37 @@ public final class FilesQualification extends Instrumentation {
         if(s.startsWith("Ready; choose one local MP4"))return "ready";
         return "other";
     }
+    // Review diagnostics are bounded fixed status categories, never raw media,
+    // path, exception or device data.
+    private static String reviewStatusCategory(String value){
+        if(value==null||value.isEmpty())return "unavailable";
+        switch(value){
+            case "Review stopped · choose a source or verified render.":return "review-ready";
+            case "Original playback: checking private copy…":
+            case "Verified render playback: checking private copy…":return "review-checking";
+            case "Original playback: preparing…":
+            case "Verified render playback: preparing…":return "review-preparing";
+            case "Original playback: starting…":
+            case "Verified render playback: starting…":return "review-starting";
+            case "Original playback: advancing.":
+            case "Verified render playback: advancing.":return "review-advancing";
+            case "Original playback: completed.":
+            case "Verified render playback: completed.":return "review-completed";
+            case "Playback stopped safely · timeout.":return "review-timeout";
+            case "Playback stopped safely · private media unavailable.":return "review-private-unavailable";
+            case "Playback stopped safely · review unavailable.":return "review-unavailable";
+            case "Playback stopped safely · review surface unavailable.":return "review-surface-unavailable";
+            case "Playback stopped safely · unsupported playback.":return "review-unsupported";
+            case "Playback stopped safely · decoder unavailable.":return "review-decoder-unavailable";
+            case "Playback stopped safely · no playback progress observed.":return "review-progress-not-observed";
+            case "Playback stopped safely · could not prepare review.":return "review-prepare-refused";
+            case "Playback stopped safely · review interrupted.":return "review-interrupted";
+            case "Playback stopped safely · private identity changed.":return "review-identity-changed";
+            default:return "other";
+        }
+    }
     private String safeStatus(){
-        try{return lab==null?"unavailable":statusCategory(text("status"));}catch(Throwable ignored){return "unavailable";}
+        try{return lab==null?"unavailable":step.startsWith("review-")?reviewStatusCategory(text("review-status")):statusCategory(text("status"));}catch(Throwable ignored){return "unavailable";}
     }
     private String safeWindow(){
         try{if(ui==null)return "unavailable";AccessibilityNodeInfo n=ui.getRootInActiveWindow();if(n==null)return "none";
@@ -425,6 +454,49 @@ public final class FilesQualification extends Instrumentation {
         step="lab-close";Activity old=lab;need(old!=null);runOnMainSync(old::finish);
         await(()->{boolean[] done={false};runOnMainSync(()->done[0]=old.isDestroyed());return done[0]&&pkg(TARGET);},15000);lab=null;
     }
+    private boolean reviewCovered(){
+        boolean[] covered={false};runOnMainSync(()->{
+            View v=lab.getWindow().getDecorView().findViewWithTag("review-cover");
+            covered[0]=v!=null&&v.getVisibility()==View.VISIBLE;
+        });return covered[0];
+    }
+    private void reviewReady(boolean verified)throws Exception{
+        step="review-ready";runOnMainSync(()->{
+            View v=lab.getWindow().getDecorView().findViewWithTag("review-surface");
+            if(v!=null)v.requestRectangleOnScreen(new Rect(0,0,v.getWidth(),v.getHeight()),true);
+        });
+        await(()->enabled("review-source")&&enabled("review-output")==verified&&!enabled("review-stop")&&reviewCovered()
+            &&text("review-status").equals("Review stopped · choose a source or verified render."),20000);
+    }
+    private void reviewPlay(boolean verified)throws Exception{
+        reviewReady(verified);
+        String tag=verified?"review-output":"review-source",label=verified?"Verified render playback":"Original playback";
+        step="review-play";button(lab,tag,false);
+        step="review-observed";await(()->{
+            String status=text("review-status");
+            return (status.equals(label+": advancing.")&&!reviewCovered())||
+                (status.equals(label+": completed.")&&reviewCovered()&&!enabled("review-stop"));
+        },35000);
+        // Require actual completion/lease release for both tiny clips.
+        // The original-review stage separately exercises explicit early Stop.
+        step="review-release";
+        await(()->!enabled("review-stop")&&reviewCovered()&&enabled(tag)
+            &&text("review-status").equals(label+": completed."),35000);
+    }
+    private void originalReview()throws Exception{
+        reviewPlay(false);
+        // Then exercise a separate explicit early stop, without waiting for
+        // a playback proof. Both controls must actually be enabled/activated.
+        step="review-play";button(lab,"review-source",false);
+        step="review-explicit-stop";button(lab,"review-stop",false);
+        reviewReady(false);
+        // Real Activity destruction while another review request is active;
+        // re-open must neither adopt a late fd nor auto-play.
+        step="review-play";button(lab,"review-source",false);
+        step="review-close-active";need(enabled("review-stop"));closeLab();launchPilot();
+        reviewReady(false);
+        step="review-reopened-controls";need(enabled("curve")&&enabled("curve3")&&text("selection").contains("64,000 stereo sample pairs"));
+    }
     private void grade(String tag,String member,String kind,int strength,String output,boolean reopen,boolean cancel)throws Exception{
         open(tag,member);step="grade-selected-status";status("Validated local "+kind+" curve",30000);
         step="grade-strength";button(lab,strength==50?"half":"full",false);step="grade-apply";button(lab,"apply",false);step="grade-saved-status";status("Saved grade: "+strength+"%",30000);
@@ -437,7 +509,14 @@ public final class FilesQualification extends Instrumentation {
         step="render-start";button(lab,"render",false);step="render-verified-status";status("Verified grade, picture and stereo",360000);
         step="render-controls";need(enabled("save")&&!enabled("curve")&&!enabled("render"));
         if(reopen){closeLab();launchPilot();step="render-reopen-status";status("Recovered verified grade",80000);step="render-reopen-controls";need(enabled("save"));}
-        if(cancel){open("save",null);step="save-cancel-controls";need(enabled("save"));}
+        if(cancel){
+            // The existing 1D-half exact render/reopen/cancellation stages
+            // remain mandatory; add actual private edited playback before save.
+            reviewPlay(true);
+            step="review-reopened-controls";need(enabled("save")&&!enabled("curve")&&!enabled("render"));
+            pass();
+            open("save",null);step="save-cancel-controls";need(enabled("save"));
+        }
         create(output);step="saved-controls";need(!enabled("save")&&enabled("curve")&&enabled("render"));
     }
     @Override public void onCreate(Bundle b){super.onCreate(b);start();}
@@ -457,6 +536,7 @@ public final class FilesQualification extends Instrumentation {
             open("source",null);step="source-cancel-controls";need(enabled("source")&&!enabled("render"));pass();
             open("source",SOURCE);step="source-import-status";status("Exact linked source imported",240000);
             step="source-import-controls";need(text("selection").contains("40 frames")&&text("selection").contains("64,000 stereo sample pairs")&&enabled("curve")&&enabled("curve3"));pass();
+            originalReview();pass();
             open("curve",THREE);step="refusal-status";status("does not match the explicitly chosen LUT type",30000);step="refusal-controls";need(!enabled("apply")&&!enabled("render"));pass();
             open("curve","bad-domain.cube");step="refusal-status";status("Unsupported bounded unit-domain RGB 1D .cube curve",30000);step="refusal-controls";need(!enabled("apply")&&!enabled("render"));pass();
             grade("curve",ONE,"1D",50,"cut-pilot-1d-half.mp4",true,true);pass();

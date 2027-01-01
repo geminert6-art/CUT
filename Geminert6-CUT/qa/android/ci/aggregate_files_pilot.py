@@ -76,7 +76,7 @@ def aggregate(w,rc,lock):
       "seedDiagnostics":safe_trace(w/"qualification/seed-steps.tsv",SEED_STAGES),"completeOwnedSeedTrace":seed,
       "registrationDiagnostics":registration_sanitized(registration),"exactInstrumentationRegistrationVerified":registered,
       "qualification":{"passed":ok,"actualSystemFilesColorPilotQualified":ok,"observedStages":gstage,"firstFailedStage":fail,"failureDiagnostic":diagnostic,"independentColorAudioReadbacks":safe_rows,
-        "sourceDocumentsUnchanged":outputs,"installedAndPostApkDigestsVerified":bool(match),"physicalDeviceQualified":False,"hardwareQualified":False,"ordinaryReleaseQualified":False,"uhdQualified":False}}
+        "sourceDocumentsUnchanged":outputs,"privateOriginalAndVerifiedPlaybackReviewQualified":ok,"installedAndPostApkDigestsVerified":bool(match),"physicalDeviceQualified":False,"hardwareQualified":False,"ordinaryReleaseQualified":False,"uhdQualified":False}}
 def main():
     p=argparse.ArgumentParser();p.add_argument("--work",type=pathlib.Path,required=True);p.add_argument("--exit-code",type=int,required=True)
     p.add_argument("--out",type=pathlib.Path,required=True);p.add_argument("--lock",type=pathlib.Path,default=pathlib.Path(__file__).resolve().parent/"pins.json");a=p.parse_args()

@@ -195,6 +195,52 @@ class FilesPilotTest(unittest.TestCase):
         self.assertIn('MAX_BACK_ACTIONS=6',(TESTS/"PickerCancellation.java").read_text())
         self.assertIn('status("does not match the explicitly chosen LUT type",30000)',src)
         self.assertIn('step="refusal-controls";need(!enabled("apply")&&!enabled("render"))',src)
+    def test_review_private_descriptor_lifecycle_and_full_gate(self):
+        activity=(CUT/"platform/android/tests/lookui/LookEditorActivity.java").read_text()
+        player=(CUT/"platform/android/tests/lookui/PairedReviewPlayer.java").read_text()
+        store=(CUT/"platform/android/tests/lookui/LookEditorStore.java").read_text()
+        src=(TESTS/"FilesQualification.java").read_text()
+        self.assertIn("if(PILOT){",activity)
+        self.assertIn('review.start(verified,flag->current.openReview(selected,expected,flag))',activity)
+        self.assertIn("if(review!=null)review.foreground(false)",activity)
+        self.assertIn("if(review!=null)review.destroy()",activity)
+        self.assertIn("if(review!=null)review.clear();busy=true",activity)
+        self.assertIn("review==null||!review.active()",activity)
+        self.assertIn("HighProfileQaBuild.COLOR_PILOT&&p!=null",store)
+        self.assertIn("expectedReceipt.equals(r.toString())",store)
+        self.assertIn("OwnedFd.open(root,f,false)",store)
+        self.assertIn("ParcelFileDescriptor.dup(held.fd)",store)
+        self.assertIn("expected.equals(digest)&&Os.lseek(held.fd,0,OsConstants.SEEK_SET)==0",store)
+        self.assertIn("HighPairNative.stillNamesFile(held,f)",store)
+        self.assertIn("p.setDataSource(lease.descriptor(),0,lease.bytes)",player)
+        for banned in ("setDataSource(context","setDataSource(file","setDataSource(uri","ACTION_VIEW","setVideoPath","seekTo(","setLooping(true)"):
+            self.assertNotIn(banned,player)
+        self.assertIn("!current(generation)||request!=ticket",player)
+        self.assertIn("request.revoke()",player)
+        self.assertIn("p.release()",player);self.assertIn("opened.close()",player)
+        self.assertIn("surfaceDestroyed(SurfaceHolder holder){clear();}",player)
+        self.assertIn("cover.setVisibility(View.VISIBLE)",player)
+        self.assertIn("MEDIA_INFO_VIDEO_RENDERING_START",player)
+        self.assertIn("video!=1||audio!=1",player)
+        self.assertIn("Math.abs((long)duration-expectedDuration)>100",player)
+        self.assertIn("now>lastPosition&&now>=100",player)
+        self.assertIn("picture.getGlobalVisibleRect(visible)",player)
+        self.assertIn("originalReview();pass();",src);self.assertIn("reviewPlay(true);",src)
+        self.assertIn('step="review-explicit-stop";button(lab,"review-stop",false)',src)
+        rows=[PREFIX+"picker=actual-system-documentsui"]+[PREFIX+"stage="+s+" result=passed" for s in STAGES]+[PREFIX+"overall=passed","INSTRUMENTATION_CODE: -1"]
+        self.assertTrue(qualified_guest(parse("\n".join(rows),0)))
+        for stage in ("original-review","1d-half-review"):
+            missing=[r for r in rows if r!=PREFIX+"stage="+stage+" result=passed"]
+            self.assertFalse(qualified_guest(parse("\n".join(missing),0)))
+            reordered=rows.copy();i=1+STAGES.index(stage);reordered[i],reordered[i+1]=reordered[i+1],reordered[i]
+            self.assertFalse(qualified_guest(parse("\n".join(reordered),0)))
+        self.assertIn('"privateOriginalAndVerifiedPlaybackReviewQualified":ok',(CI/"aggregate_files_pilot.py").read_text())
+        index=STAGES.index("original-review")
+        prefix=rows[:1+index]
+        for status in ("review-prepare-refused","review-progress-not-observed","review-surface-unavailable","review-identity-changed","review-decoder-unavailable"):
+            failure=prefix+[PREFIX+"stage=original-review result=failed",PREFIX+"failure stage=original-review step=review-observed reason=timeout status="+status+" window=target",PREFIX+"overall=failed","INSTRUMENTATION_CODE: 0"]
+            got=parse("\n".join(failure),0)
+            self.assertFalse(got["passed"]);self.assertEqual(got["failureDiagnostic"]["status"],status)
     def test_actual_trace_refuses_missing_or_duplicated(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"trace";text="".join(x+"\t"+y+"\n" for x in HOST for y in ("started","passed"))
@@ -234,6 +280,7 @@ class FilesPilotTest(unittest.TestCase):
             seed=w/"qualification/seed-steps.tsv";seed_good="".join(s+"\t"+r+"\n" for s in SEED_STAGES for r in ("started","passed"));seed.write_text(seed_good)
             with patch("aggregate_files_pilot.source_evidence",return_value={"sourceBytesAndModesUnchanged":True}),patch("aggregate_files_pilot.tool_evidence",return_value={"actualPinsVerified":True}),patch("aggregate_files_pilot.boot_evidence",return_value={"passed":True}):
                 good=aggregate(w,0,None);self.assertTrue(good["passed"]);self.assertFalse(aggregate(w,1,None)["passed"])
+                self.assertTrue(good["qualification"]["privateOriginalAndVerifiedPlaybackReviewQualified"])
                 self.assertTrue(good["exactInstrumentationRegistrationVerified"]);self.assertEqual(good["registrationDiagnostics"]["representation"],"relative")
                 registration.write_text(json.dumps(parse_registration(SHORT.replace("/.FilesQualification","/.Other").encode(),0)))
                 rejected=aggregate(w,0,None);self.assertFalse(rejected["passed"]);self.assertEqual(rejected["registrationDiagnostics"]["failureCategory"],"wrong-class")
@@ -241,14 +288,23 @@ class FilesPilotTest(unittest.TestCase):
                 seed.write_text(SEED_STAGES[0]+"\tstarted\n"+SEED_STAGES[0]+"\tfailed\n");blocked=aggregate(w,0,None);self.assertFalse(blocked["passed"]);self.assertEqual(blocked["seedDiagnostics"][SEED_STAGES[0]],"failed");seed.write_text(seed_good)
                 p=w/"qualification/qualification.json";p.write_text(json.dumps({**q,"actualDocumentsUi":False}));self.assertFalse(aggregate(w,0,None)["passed"])
                 detail={"stage":"wrong-kind-refused","step":"picker-root","reason":"ambiguous-widget","status":"source-imported","window":"documentsui"}
-                p.write_text(json.dumps({"passed":False,"observedStages":list(STAGES[:3]),"actualDocumentsUi":False,"firstFailedStage":"wrong-kind-refused","failureDiagnostic":detail}))
+                p.write_text(json.dumps({"passed":False,"observedStages":list(STAGES[:STAGES.index("wrong-kind-refused")]),"actualDocumentsUi":False,"firstFailedStage":"wrong-kind-refused","failureDiagnostic":detail}))
                 rejected=aggregate(w,0,None);self.assertFalse(rejected["passed"]);self.assertEqual(rejected["qualification"]["failureDiagnostic"],detail)
-                p.write_text(json.dumps({"passed":False,"observedStages":list(STAGES[:3]),"actualDocumentsUi":False,"firstFailedStage":"wrong-kind-refused","failureDiagnostic":{**detail,"status":"private-uri"}}))
+                p.write_text(json.dumps({"passed":False,"observedStages":list(STAGES[:STAGES.index("wrong-kind-refused")]),"actualDocumentsUi":False,"firstFailedStage":"wrong-kind-refused","failureDiagnostic":{**detail,"status":"private-uri"}}))
                 self.assertIsNone(aggregate(w,0,None)["qualification"]["failureDiagnostic"]);p.write_text(json.dumps(q))
                 p=w/"qualification/output-proof.json";p.write_text(json.dumps({**out,"sourceDocumentsUnchanged":False}));self.assertFalse(aggregate(w,0,None)["passed"])
                 self.assertNotIn(DOCS[0],json.dumps(good));self.assertNotIn(next(iter(OUTPUTS)),json.dumps(good))
-                report=w/"cut-android-summary/summary.json";report.write_text(json.dumps(good));finish_summary(report,"failed")
-                corrected=json.loads(report.read_text());self.assertFalse(corrected["passed"]);self.assertFalse(corrected["qualification"]["actualSystemFilesColorPilotQualified"])
+                report=w/"cut-android-summary/summary.json";report.write_text(json.dumps(good));finish_summary(report,"passed")
+                kept=json.loads(report.read_text());self.assertTrue(kept["passed"]);self.assertTrue(kept["qualification"]["actualSystemFilesColorPilotQualified"])
+                self.assertTrue(kept["qualification"]["privateOriginalAndVerifiedPlaybackReviewQualified"])
+                report.write_text(json.dumps(good));finish_summary(report,"failed")
+                corrected=json.loads(report.read_text());self.assertFalse(corrected["passed"]);self.assertFalse(corrected["qualification"]["passed"])
+                self.assertFalse(corrected["qualification"]["actualSystemFilesColorPilotQualified"])
+                self.assertFalse(corrected["qualification"]["privateOriginalAndVerifiedPlaybackReviewQualified"])
+                self.assertEqual(corrected["qualification"]["independentColorAudioReadbacks"],good["qualification"]["independentColorAudioReadbacks"])
+                legacy=json.loads(json.dumps(good));legacy["qualification"].pop("privateOriginalAndVerifiedPlaybackReviewQualified")
+                report.write_text(json.dumps(legacy));finish_summary(report,"failed")
+                self.assertNotIn("privateOriginalAndVerifiedPlaybackReviewQualified",json.loads(report.read_text())["qualification"])
     def test_workflow_explicit_mode_and_private_runner(self):
         template=(CI/"android-emulator-workflow.reviewed.yml").read_text()
         base=Path(os.environ.get("CUT_QA_WORKFLOW_SOURCE_ROOT",str(ROOT)))

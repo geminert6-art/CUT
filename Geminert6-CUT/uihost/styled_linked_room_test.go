@@ -424,3 +424,42 @@ func TestStyledLinkedRoomPortableChromiumActual(t *testing.T) {
 	t.Log(string(out))
 	t.Log("Independent analytic grade markers, exact visible cue frames (8 then 7), 19,200 stereo sample pairs per output. Portable test-only; no native/installed claim.")
 }
+
+// One newly encoded paired edit demonstrates actual local browser decoding,
+// source/download byte identity and review lifecycle. The existing two-edit
+// browser oracle remains separate; no native installed or playback claim.
+func TestStyledLinkedRoomPortableReviewActual(t *testing.T) {
+	if testing.Short() {
+		t.Skip("actual portable Chromium media review")
+	}
+	chrome := os.Getenv("CUT_TEST_LINKED_ROOM_CHROMIUM")
+	ff, fp := os.Getenv("CUT_TEST_FFMPEG"), os.Getenv("CUT_TEST_FFPROBE")
+	if chrome == "" || !filepath.IsAbs(ff) || !filepath.IsAbs(fp) {
+		t.Skip("explicit portable review fixture tools")
+	}
+	tools := mediaTools{FFmpeg: ff, FFprobe: fp}
+	ctx, stop := context.WithTimeout(context.Background(), 4*time.Minute)
+	defer stop()
+	source := linkedSyntheticFile(t, ctx, tools)
+	root := t.TempDir()
+	cube := filepath.Join(root, "red-inverse.cube")
+	must(t, os.WriteFile(cube, []byte(styledRoomCube), 0600))
+	r := styledPortableRoom(t, tools)
+	url := r.s.URL + "/?open=" + r.h.bootstrap
+	outPath := filepath.Join(root, "reviewed-output.mp4")
+	cfg, e := json.Marshal(map[string]string{"url": url, "origin": r.s.URL, "source": source, "cube": cube, "chrome": chrome, "output": outPath, "screen": os.Getenv("CUT_TEST_STYLED_REVIEW_SCREENSHOT")})
+	must(t, e)
+	py := exec.CommandContext(ctx, "python3", "../qa/windows/styled_linked_review_smoke.py")
+	py.Stdin = bytes.NewReader(cfg)
+	out, e := py.CombinedOutput()
+	if e != nil {
+		t.Fatal("portable review workflow", e, strings.NewReplacer(url, "[private launch]", r.h.session, "[private session]", r.s.URL, "[private origin]", source, "[synthetic source]").Replace(string(out)))
+	}
+	src, e := os.ReadFile(source)
+	must(t, e)
+	result, e := os.ReadFile(outPath)
+	must(t, e)
+	styledLinkedOracle(t, ctx, tools, src, result, 5, 17, 2, 10, 1000, "bottom")
+	t.Log(string(out))
+	t.Log("Verified output independently decoded: exact 12 graded frames, 8 visible caption frames, 19,200 stereo presentation pairs. Portable browser only.")
+}

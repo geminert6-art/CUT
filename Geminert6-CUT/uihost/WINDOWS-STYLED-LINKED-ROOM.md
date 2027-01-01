@@ -53,9 +53,25 @@ No generic high/R0 edit/export or raw local path API is exposed.
    rechecks current scope and winning receipt before a local Blob download.
    No stale token, no silent discard of grade/caption/audio. Switch/reopen
    retires tickets without deleting prior output.
+5. **Local review**, not a live composed preview: Review original after the
+   exact selected file has been accepted in the current open session. The
+   bounded File bytes are frozen once into the same immutable Blob uploaded
+   by the existing route; no private host-file URL, extra file access, stored
+   original Blob on reopening or persistent media cache. Review verified
+   output uses the same exact bounded authenticated header/length/full SHA
+   and current-state/winning-receipt checks as Save verified MP4, then a
+   browser-local Blob URL. Accessible explicit play/pause, seek and
+   review-only mute controls outside the picture, no autoplay or external
+   media request; mute changes no saved audio or export. Draft, scope or
+   render change, same-ID reopen, switch, quit and pagehide close ephemeral
+   review; URL is revoked, the separate original/committed bytes retained.
+   A browser codec/decode refusal leaves the saved edit and download intact.
+   Refresh or reopen does not reach back into the host's protected source.
+   A subsequent download freshly verifies the current receipt rather than
+   saving a cached review Blob. No new backend route or host authority.
 
 No 3D LUT, crop/motion, transitions, independent audio, additional captions,
-external fonts, animation, preview, multi-source timeline, hardware, UHD240
+external fonts, animation, live composed preview, multi-source timeline, hardware, UHD240
 or long-project claim. Installed standard-user launcher/dialog/Edge/signing
 acceptance remains separate; do not weaken the prior elevated-runner refusal.
 
@@ -73,6 +89,12 @@ acceptance remains separate; do not weaken the prior elevated-runner refusal.
   ordinary temporary fixture adapter and test bridge to shared combined
   encoder/proof; production native host never uses ordinary TEMP for captions
   or fallback. Native Windows storage/renderer is not proven by this fixture.
+- `TestStyledLinkedRoomPortableReviewActual`: focused actual browser test
+  with one real portable paired-styled output, selected original and verified
+  output decoded playback/seek, local Blob SHA, no autoplay, header/body
+  refusal, fresh verified download and dirty/reopen cleanup. It qualifies
+  only the portable browser and test-only encoder, not native Windows
+  playback or an installed app. Require actual non-skipped test evidence.
 - `TestWindowsStyledLinkedRoomRestrictedHostActual` new mandatory actual
   Windows protected backend fixture. Same narrow authenticated routes; actual
   immutable native original/LUT, one cue, two real combined outputs with
