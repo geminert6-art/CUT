@@ -3,6 +3,7 @@ package org.geminert6.cut.colorpilot.qualification;
 import android.app.Activity;
 import android.app.Application;
 import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Instrumentation;
 import android.app.UiAutomation;
 import android.content.Intent;
@@ -25,10 +26,13 @@ import java.util.List;
 public final class FilesQualification extends Instrumentation {
     private static final String TARGET="org.geminert6.cut.colorpilot", DOCS="com.android.documentsui";
     private static final String FOLDER="CUT-Pilot-QA", SOURCE="look-source.mp4", ONE="amber-print.cube", THREE="crossmix.cube";
+    // AOSP DocumentsUI keeps actual document rows in DirectoryFragment's
+    // dir_list, separate from the same-named navigation breadcrumb/drawer.
+    private static final String DIRECTORY_LIST=DOCS+":id/dir_list";
     private static final String[] PHASES={"opt-in","actual-chooser-cancel","local-source","wrong-kind-refused","nonunit-refused",
         "1d-half-save","1d-full-save","3d-half-save","3d-full-save","desk-reopen","cleanup"};
     private Activity desk,lab;private volatile Activity openedLab;
-    private String step="stage-entry";
+    private String step="stage-entry",documentWaitReason="document-row-not-observed";
     private UiAutomation ui;private int phase;
     private final Application.ActivityLifecycleCallbacks observer=new Application.ActivityLifecycleCallbacks(){
         public void onActivityCreated(Activity a,Bundle b){}
@@ -168,6 +172,81 @@ public final class FilesQualification extends Instrumentation {
         }}finally{if(n!=null)n.recycle();}
         if(!clicked)throw new ProbeFailure("click-not-performed");
     }
+    /** Same actual accessibility node, not a matching display name, position,
+     * bounds, view resource ID or whichever item happened to appear first. */
+    private static boolean sameNode(AccessibilityNodeInfo a,AccessibilityNodeInfo b){
+        return a!=null&&b!=null&&a.getWindowId()==b.getWindowId()&&a.equals(b);
+    }
+    private static boolean shownLocal(AccessibilityNodeInfo n){
+        return n!=null&&equal(n.getPackageName(),DOCS)&&n.isVisibleToUser()&&n.isEnabled();
+    }
+    private static boolean actionable(AccessibilityNodeInfo n){return shownLocal(n)&&n.isClickable();}
+    private AccessibilityNodeInfo actionWithinRow(AccessibilityNodeInfo label,AccessibilityNodeInfo row){
+        AccessibilityNodeInfo n=AccessibilityNodeInfo.obtain(label),candidate=null;
+        try{
+            for(int i=0;n!=null&&i<=40;i++){
+                if(!equal(n.getPackageName(),DOCS))break;
+                if(sameNode(n,row)){AccessibilityNodeInfo result=candidate;candidate=null;return result;}
+                if(candidate==null&&actionable(n))candidate=AccessibilityNodeInfo.obtain(n);
+                AccessibilityNodeInfo parent=n.getParent();n.recycle();n=parent;
+            }
+            return null;
+        }finally{if(n!=null)n.recycle();if(candidate!=null)candidate.recycle();}
+    }
+    private AccessibilityNodeInfo documentRow(String label)throws Exception{
+        AccessibilityNodeInfo root=ui.getRootInActiveWindow();if(root==null){documentWaitReason="directory-list-not-observed";return null;}
+        List<AccessibilityNodeInfo> owned=new ArrayList<>();
+        try{
+            if(!equal(root.getPackageName(),DOCS)){documentWaitReason="directory-list-not-observed";return null;}
+            List<AccessibilityNodeInfo> reported=root.findAccessibilityNodeInfosByViewId(DIRECTORY_LIST);
+            List<AccessibilityNodeInfo> lists=new ArrayList<>();
+            if(reported!=null){
+                owned.addAll(reported);if(reported.size()>8)throw new ProbeFailure("tree-bound");
+                for(AccessibilityNodeInfo n:reported)if(shownLocal(n)&&equal(n.getViewIdResourceName(),DIRECTORY_LIST))lists.add(n);
+            }
+            DocumentRowSelection.Result<AccessibilityNodeInfo> dir=DocumentRowSelection.uniqueIdentity(lists,FilesQualification::sameNode);
+            if(dir.state!=DocumentRowSelection.State.UNIQUE){
+                documentWaitReason=dir.state==DocumentRowSelection.State.AMBIGUOUS?"ambiguous-directory-list":"directory-list-not-observed";
+                // A root transition can temporarily expose two lists. Wait for
+                // one actual list; never select from either by order.
+                return null;
+            }
+            AccessibilityNodeInfo list=dir.target;if(list.getChildCount()>100)throw new ProbeFailure("tree-bound");
+            List<DocumentRowSelection.Match<AccessibilityNodeInfo>> rows=new ArrayList<>();
+            for(int i=0;i<list.getChildCount();i++){
+                AccessibilityNodeInfo row=list.getChild(i);if(row==null)continue;owned.add(row);
+                if(!equal(row.getPackageName(),DOCS)||!row.isVisibleToUser())continue;
+                List<AccessibilityNodeInfo> labels=new ArrayList<>();
+                try{collect(row,DOCS,new String[]{label},false,labels,0);}finally{owned.addAll(labels);}
+                boolean rowAction=actionable(row);
+                for(AccessibilityNodeInfo n:labels){
+                    AccessibilityNodeInfo action=rowAction?null:actionWithinRow(n,row);
+                    if(action!=null)owned.add(action);
+                    rows.add(new DocumentRowSelection.Match<>(list,row,rowAction,action));
+                    if(rows.size()>100)throw new ProbeFailure("tree-bound");
+                }
+            }
+            DocumentRowSelection.Result<AccessibilityNodeInfo> selected=DocumentRowSelection.select(lists,rows,FilesQualification::sameNode);
+            if(selected.state==DocumentRowSelection.State.AMBIGUOUS)throw new ProbeFailure("ambiguous-document-row");
+            if(selected.state==DocumentRowSelection.State.NOT_ACTIONABLE)throw new ProbeFailure("document-row-not-actionable");
+            if(selected.state==DocumentRowSelection.State.NONE){documentWaitReason="document-row-not-observed";return null;}
+            if(!actionable(selected.target))throw new ProbeFailure("document-row-not-actionable");
+            return AccessibilityNodeInfo.obtain(selected.target);
+        }finally{
+            java.util.Set<AccessibilityNodeInfo> recycled=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+            for(AccessibilityNodeInfo n:owned)if(n!=null&&n!=root&&recycled.add(n))n.recycle();
+            root.recycle();
+        }
+    }
+    private void documentTap(String exactLabel)throws Exception{
+        documentWaitReason="document-row-not-observed";
+        try{await(()->{AccessibilityNodeInfo target=documentRow(exactLabel);if(target==null)return false;target.recycle();return true;},15000);}
+        catch(ProbeFailure e){if("timeout".equals(e.reason))throw new ProbeFailure(documentWaitReason);throw e;}
+        // Re-observe real directory row immediately before the action.
+        AccessibilityNodeInfo n=documentRow(exactLabel);if(n==null)throw new ProbeFailure("widget-disappeared");
+        try{if(!actionable(n)||!n.performAction(AccessibilityNodeInfo.ACTION_CLICK))throw new ProbeFailure("click-not-performed");}
+        finally{n.recycle();}
+    }
     private void backToLab()throws Exception{
         step="picker-cancel";need(pkg(DOCS)&&ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK));
         step="picker-return";await(()->pkg(TARGET),15000);
@@ -176,12 +255,12 @@ public final class FilesQualification extends Instrumentation {
         step="picker-open";await(()->pkg(DOCS),15000);need(pkg(DOCS));
         // Always navigate to the explicit local root. No recent/cloud search,
         // URI construction, provider bypass or alternative package.
-        step="picker-drawer";tap(DOCS,"Show roots");step="picker-root";tap(DOCS,"Downloads");step="picker-folder";tap(DOCS,FOLDER);
+        step="picker-drawer";tap(DOCS,"Show roots");step="picker-root";tap(DOCS,"Downloads");step="picker-folder";documentTap(FOLDER);
     }
     private void open(String tag,String member)throws Exception{
         step="picker-button";button(lab,tag,false);step="picker-open";await(()->pkg(DOCS),15000);
         if(member==null){backToLab();step="picker-cancel-status";status("Picker cancelled",15000);return;}
-        folder();step="picker-file";tap(DOCS,member);step="picker-return";await(()->pkg(TARGET),20000);
+        folder();step="picker-file";documentTap(member);step="picker-return";await(()->pkg(TARGET),20000);
     }
     private void create(String name)throws Exception{
         step="picker-button";button(lab,"save",false);folder();step="save-filename";
@@ -234,7 +313,12 @@ public final class FilesQualification extends Instrumentation {
             need(TARGET.equals(getTargetContext().getPackageName())&&Build.VERSION.SDK_INT==34
                 &&java.util.Arrays.asList(Build.SUPPORTED_ABIS).contains("x86_64")&&("ranchu".equals(Build.HARDWARE)||"goldfish".equals(Build.HARDWARE)));
             runOnMainSync(()->app.registerActivityLifecycleCallbacks(observer));
-            ui=getUiAutomation();need(ui!=null);mark("picker=actual-system-documentsui");
+            ui=getUiAutomation();need(ui!=null);
+            // Test-side UI observation requests resource IDs already exposed
+            // by system accessibility, not a new app permission or data grant.
+            AccessibilityServiceInfo info=ui.getServiceInfo();need(info!=null);
+            info.flags|=AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;ui.setServiceInfo(info);
+            mark("picker=actual-system-documentsui");
             launchDesk();launchPilot();step="opt-in-controls";need(enabled("source")&&!enabled("curve")&&!enabled("render"));pass();
             open("source",null);step="source-cancel-controls";need(enabled("source")&&!enabled("render"));pass();
             open("source",SOURCE);step="source-import-status";status("Exact linked source imported",240000);

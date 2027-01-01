@@ -126,7 +126,7 @@ class FilesPilotTest(unittest.TestCase):
         src=(TESTS/"FilesQualification.java").read_text()
         steps=set(re.findall(r'\bstep="([a-z0-9-]+)"',src))
         self.assertEqual(steps,set(STEPS))
-        reasons=set(re.findall(r'new ProbeFailure\("([a-z0-9-]+)"\)',src))|set(re.findall(r'reason\[0\]="([a-z0-9-]+)"',src))|{"button-unavailable","unexpected-exception"}
+        reasons=set(re.findall(r'new ProbeFailure\("([a-z0-9-]+)"\)',src))|set(re.findall(r'reason\[0\]="([a-z0-9-]+)"',src))|set(re.findall(r'documentWaitReason="([a-z0-9-]+)"',src))|{"button-unavailable","unexpected-exception","ambiguous-directory-list","directory-list-not-observed"}
         self.assertEqual(reasons,set(REASONS))
         body=src[src.index("private static String statusCategory"):src.index("private String safeStatus")]
         self.assertEqual(set(re.findall(r'return "([a-z0-9-]+)"',body)),set(STATUSES))
@@ -144,6 +144,19 @@ class FilesPilotTest(unittest.TestCase):
         self.assertIn("getUiAutomation()",src);self.assertIn('DOCS="com.android.documentsui"',src)
         self.assertIn('tap(DOCS,"Downloads")',src);self.assertIn("ACTION_SET_TEXT",src)
         self.assertIn("registerActivityLifecycleCallbacks",src)
+        # Exact actual folder/file actions must be restricted to the platform
+        # directory list and strict actionable row identity. No coordinate,
+        # arbitrary first match, or picker-result injection fallback.
+        self.assertIn('DIRECTORY_LIST=DOCS+":id/dir_list"',src)
+        self.assertIn("findAccessibilityNodeInfosByViewId(DIRECTORY_LIST)",src)
+        self.assertIn("a.getWindowId()==b.getWindowId()&&a.equals(b)",src)
+        self.assertIn("DocumentRowSelection.select(lists,rows,FilesQualification::sameNode)",src)
+        self.assertIn("documentTap(FOLDER)",src);self.assertIn("documentTap(member)",src)
+        self.assertNotIn("tap(DOCS,FOLDER)",src);self.assertNotIn("tap(DOCS,member)",src)
+        self.assertIn("FLAG_REPORT_VIEW_IDS",src);self.assertNotIn("dispatchGesture(",src)
+        self.assertIn('throw new ProbeFailure("ambiguous-document-row")',src)
+        self.assertIn('status("does not match the explicitly chosen LUT type",30000)',src)
+        self.assertIn('step="refusal-controls";need(!enabled("apply")&&!enabled("render"))',src)
     def test_actual_trace_refuses_missing_or_duplicated(self):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)/"trace";text="".join(x+"\t"+y+"\n" for x in HOST for y in ("started","passed"))

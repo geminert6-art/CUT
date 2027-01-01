@@ -8,7 +8,7 @@ STEPS=("stage-entry","desk-launch","desk-ready","pilot-entry","pilot-confirm","p
     "grade-apply","grade-saved-status","grade-saved-controls","grade-reopen-controls","lab-close","render-start","render-cancel","render-cancel-status",
     "render-verified-status","render-controls","render-reopen-status","render-reopen-controls","save-cancel-controls","save-filename","save-click","save-verified-status",
     "saved-controls","desk-reopen-controls","desk-close")
-REASONS=("contract","timeout","button-unavailable","button-offscreen","click-not-performed","tree-bound","ambiguous-widget","widget-disappeared","unexpected-exception")
+REASONS=("contract","timeout","button-unavailable","button-offscreen","click-not-performed","tree-bound","ambiguous-widget","widget-disappeared","unexpected-exception","ambiguous-directory-list","directory-list-not-observed","ambiguous-document-row","document-row-not-actionable","document-row-not-observed")
 STATUSES=("unavailable","wrong-kind","invalid-one-d","invalid-three-d","document-refused","authority-refused","provider-unverified","grant-refused",
     "protected-contract-refused","curve-classifier-refused","other-stop","picker-cancelled","source-imported","validated-one-d","validated-three-d",
     "validating-curve","importing","saving-grade","grade-saved","rendering","cancelling","render-verified","recovered-output","recovered-grade","publishing",
