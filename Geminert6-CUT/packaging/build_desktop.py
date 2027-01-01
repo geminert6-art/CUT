@@ -19,17 +19,123 @@ def sha(p:Path)->str:
     return h.hexdigest()
 
 def regular(src:Path)->bool:return src.is_file() and not src.is_symlink()
+# A small, explicit allowlist of production Go-embedded assets. A new
+# embed pattern must be reviewed here; do not silently accept wildcards,
+# arbitrary paths or linked files under a packaging root.
+EMBED_HOUSE={f'uihost/{room}/{name}' for room,names in {
+    'trimassets':('index.html','trim.js','trim.css'),
+    'effectsassets':('index.html','trim.js','trim.css'),
+    'linkedassets':('index.html','trim.js','trim.css'),
+    'stoppedlab':('index.html','lab.js','lab.css'),
+}.items() for name in names}
+FONT_DIR='captions/raster/assets/'
+FONT_NOTICES={
+    'DejaVuSans.ttf':('LICENSE-DejaVu.txt','LICENSE-DejaVu-Sans-TTF.txt'),
+    'DejaVuSans-Bold.ttf':('LICENSE-DejaVu.txt','LICENSE-DejaVu-Sans-TTF.txt'),
+    'DejaVuSerif.ttf':('LICENSE-DejaVu.txt','LICENSE-DejaVu-Serif-Mono-TTF.txt'),
+    'DejaVuSansMono.ttf':('LICENSE-DejaVu.txt','LICENSE-DejaVu-Serif-Mono-TTF.txt'),
+}
+FONT_NOTICE_NAMES={n for names in FONT_NOTICES.values() for n in names}
+FONT_PIN_SHA256={
+    'DejaVuSans-Bold.ttf':'a4c5bc453ca281d90ea079e596da7ae0dfeb5777497c29ec254e76d97ff6f890',
+    'DejaVuSans.ttf':'57f73e11f51999432bf7ab22ce55b6f945d5eca1bf824404cfa9ec2e3718c84e',
+    'DejaVuSansMono.ttf':'54bf827eb99404e8f430c330ad30f063334f637eba0109b6a18d4f566a8e9dd8',
+    'DejaVuSerif.ttf':'8cb29f7db250ebb2551a6ce2c1e0bfd5a0eb520e9e233370db0493e82e1f36f7',
+    'LICENSE-DejaVu-Sans-TTF.txt':'5fe93f9ee914fc7c4f0cfc73b7b0e972167f1b8f89ba57f9ad55d6013eb8a8ac',
+    'LICENSE-DejaVu-Serif-Mono-TTF.txt':'69391f203c35b9b67b3ef4ebf4dc1cd69f4741c2d08fad8e5b7eecb6a950eaee',
+    'LICENSE-DejaVu.txt':'63d3ba759d12804c5b31a9d5940d855c1820d1f5999e6b0872eb1c7ff045fbc9',
+}
+
+EMBED_ALLOW=EMBED_HOUSE|{FONT_DIR+n for n in set(FONT_NOTICES)|FONT_NOTICE_NAMES}
+EMBED_TOKEN=re.compile(r'[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*')
+
+def include_rel(rel):
+    return not any(x.startswith('.') or x in ('node_modules','dist','out','evidence','__pycache__') for x in rel.parts)
+
+def pinned_embed_path(base,rel):
+    # No external, linked or non-regular file even when only an ancestor is
+    # a symlink. Use the exact explicit path, not an implicit glob or lookup.
+    if rel.is_absolute() or not include_rel(rel) or not rel.parts or '..' in rel.parts:
+        raise RuntimeError('unqualified embedded source path')
+    current=base
+    for part in rel.parts:
+        current=current/part
+        if current.is_symlink():raise RuntimeError('linked embedded source refused: '+rel.as_posix())
+    if not regular(current) or current.stat().st_size<=0:
+        raise RuntimeError('missing or empty embedded source: '+rel.as_posix())
+    return current
+
+def source_embedding(base,prefix):
+    embedded={}
+    for go in sorted(base.rglob('*.go')):
+        rel=go.relative_to(base)
+        if not regular(go) or not include_rel(rel) or go.name.endswith('_test.go'):continue
+        for line in go.read_text(encoding='utf-8').splitlines():
+            line=line.strip()
+            if not line.startswith('//go:embed'):continue
+            if not line.startswith('//go:embed '):raise RuntimeError('unreviewed embed directive')
+            patterns=line[len('//go:embed '):].split()
+            if not patterns:raise RuntimeError('empty embed directive')
+            for token in patterns:
+                if not EMBED_TOKEN.fullmatch(token):raise RuntimeError('unreviewed embed pattern: '+token)
+                target=rel.parent/Path(token)
+                key=target.as_posix()
+                if prefix!='CUT' or key not in EMBED_ALLOW:
+                    raise RuntimeError('unreviewed embedded source: '+key)
+                item=pinned_embed_path(base,target)
+                if key.startswith(FONT_DIR):
+                    expected=FONT_PIN_SHA256[key[len(FONT_DIR):]]
+                    if sha(item)!=expected:raise RuntimeError('embedded font or notice digest differs: '+key)
+                embedded[key]=item
+    return dict(sorted(embedded.items()))
+
+def font_notices(base,embedded):
+    notices={}
+    for key in embedded:
+        if not key.startswith(FONT_DIR):continue
+        font=key[len(FONT_DIR):]
+        for name in FONT_NOTICES.get(font,()):
+            item=pinned_embed_path(base,Path(FONT_DIR+name))
+            if sha(item)!=FONT_PIN_SHA256[name]:raise RuntimeError('font notice digest differs: '+name)
+            notices[name]=item
+        if font in FONT_NOTICE_NAMES:
+            notices[font]=pinned_embed_path(base,Path(FONT_DIR+font))
+    return dict(sorted(notices.items()))
+
 def source_inventory():
     inventory={}
     for prefix,base in [('CUT',ROOT),('Suite-Format',SUITE)]:
         for p in sorted(base.rglob('*')):
             if not regular(p):continue
             rel=p.relative_to(base)
-            if any(x.startswith('.') or x in ('node_modules','dist','out','evidence','__pycache__') for x in rel.parts):continue
-            if p.suffix in ('.go','.mod','.sum','.work') or p.name in ('LICENSE','NOTICE') or (prefix=='CUT' and rel.parts[:2]==('uihost','trimassets') and rel.name in ('index.html','trim.js','trim.css')) or (prefix=='CUT' and rel.parts[0]=='packaging' and p.suffix in ('.py','.nsi')) or (prefix=='CUT' and rel.parts[0]=='ui' and p.suffix in STATIC and not any('.test.' in x for x in rel.parts)):
+            if not include_rel(rel):continue
+            if p.suffix in ('.go','.mod','.sum','.work') or p.name in ('LICENSE','NOTICE') or (prefix=='CUT' and rel.parts[0]=='packaging' and p.suffix in ('.py','.nsi')) or (prefix=='CUT' and rel.parts[0]=='ui' and p.suffix in STATIC and not any('.test.' in x for x in rel.parts)):
                 inventory[prefix+'/'+rel.as_posix()]=sha(p)
+        embedded=source_embedding(base,prefix)
+        for key,p in embedded.items():inventory[prefix+'/'+key]=sha(p)
+        if prefix=='CUT':
+            for name,p in font_notices(base,embedded).items():inventory[prefix+'/'+FONT_DIR+name]=sha(p)
     if not inventory or 'CUT/go.work' not in inventory or 'CUT/ui/index.html' not in inventory:raise RuntimeError('complete tested source and reviewed suite sibling required')
-    return inventory
+    return dict(sorted(inventory.items()))
+
+def copy_font_notices(dest:Path):
+    # The renderer embeds the original fonts. Ship their original notice
+    # files verbatim, even when the license text is not embedded in Go.
+    embedded=source_embedding(ROOT,'CUT')
+    notices=font_notices(ROOT,embedded)
+    font_names=sorted(key[len(FONT_DIR):] for key in embedded if key.startswith(FONT_DIR) and key[len(FONT_DIR):] in FONT_NOTICES)
+    if not font_names:return
+    target=dest/'licenses'/'captions'
+    target.mkdir(parents=True,exist_ok=False)
+    lines=['CUT third-party assets: bundled unmodified DejaVu caption faces.','Full original notice files are supplied below. Fonts are embedded in the caption renderer.','No FFmpeg or ffprobe binaries are distributed.', '', 'Embedded fonts:']
+    for name in font_names:lines.append(f'{sha(embedded[FONT_DIR+name])}  {name}')
+    lines+=['','Included notice files:']
+    for name,p in notices.items():
+        out=target/name
+        shutil.copyfile(p,out)
+        if sha(out)!=sha(p):raise RuntimeError('font notice copy changed')
+        lines.append(f'{sha(out)}  licenses/captions/{name}')
+    (dest/'THIRD-PARTY-NOTICES.txt').write_text('\n'.join(lines)+'\n',encoding='utf-8',newline='\n')
 
 def copy_ui(dest:Path):
     count=0;root=ROOT/'ui'
@@ -100,6 +206,7 @@ def main():
             run([go,*flags,pkg],env);archcheck(path,osname,machine);path.chmod(0o755)
         copy_ui(payload/'ui')
         shutil.copyfile(ROOT/'LICENSE',payload/'LICENSE.txt');shutil.copyfile(ROOT/'NOTICE',payload/'NOTICE.txt');shutil.copyfile(SUITE/'LICENSE',payload/'Suite-Format-LICENSE.txt');shutil.copyfile(goroot/'LICENSE',payload/'Go-LICENSE.txt');shutil.copyfile(goroot/'PATENTS',payload/'Go-PATENTS.txt')
+        copy_font_notices(payload)
         (payload/'START-HERE.txt').write_text('Geminert6 CUT — unsigned development build\n\nInstall FFmpeg and ffprobe separately; no binaries or codecs are bundled. Keep the executable and UI directory together. Start CUT. Projects remain in your local application support directory, separate from this app. Use Quit CUT in the editor when closing it. The packaging process only proves cross-compilation; it does not certify native operation or signing.\n')
         if osname=='darwin':
             (payload.parent/'Info.plist').write_bytes(plistlib.dumps({'CFBundleName':'CUT','CFBundleDisplayName':'CUT Development','CFBundleIdentifier':'art.geminert6.cut.development','CFBundleVersion':'1','CFBundleShortVersionString':'0.1.0','CFBundlePackageType':'APPL','CFBundleExecutable':'CUT','LSMinimumSystemVersion':'12.0','NSHighResolutionCapable':True}))

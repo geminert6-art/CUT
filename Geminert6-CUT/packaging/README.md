@@ -11,3 +11,35 @@ An exact frozen baseline source assembly (verified archive hash list recorded in
 - Windows portable ZIP SHA256 `38517ab3466b5b2d21670258f234ecb759311909c9a77d12d05247b96a6d2668`
 - Windows installer SHA256 `a27730add2594636ff09f2b5fb570ef7af31c04c04a3ff1583a3d0fa8149d3b7`
 - Apple Silicon app ZIP SHA256 `285587b6109ac29ff966d83adc3a9ec361997229014c9e683379ef67da823cd9`
+
+
+## Provenance and font notices before packaging
+
+Desktop source inventory includes every exact approved production Go-embedded
+font, font notice and internal room asset (Trim, Effects, Linked edit and the
+private stopped lab when actually present), in addition to the ordinary UI,
+Go and packaging sources. Unknown, wildcard, missing, linked, malformed or
+unreviewed embedded paths halt the build instead of falling outside its
+source-change check. Bundled font bytes and complete original notice texts
+are compared against their reviewed digests. The current one-face build and
+the four-face private development source have separate exact inventories;
+this does not add fonts or enable private features on the public build.
+
+The public original Sans file is byte-identical to the existing private
+qualified face. Its original full upstream notice, including the Arev text,
+is retained alongside the earlier distribution notice. These exact known
+notices are copied verbatim under licenses/captions/ in the desktop payload;
+THIRD-PARTY-NOTICES.txt names the bundled faces and lists notice file hashes.
+Existing Go, Suite-Format and CUT notices remain separately included. No
+FFmpeg/ffprobe binaries are added to the package.
+
+Run bounded provenance tests without compiling, installing or signing:
+
+    PYTHONDONTWRITEBYTECODE=1 python -m unittest discover -s packaging -p 'test_desktop_provenance.py'
+
+They verify deterministic inventory, actual embedded asset mutation
+detection, exact notice copies and hashes, ZIP CRC and explicit NSIS
+install/uninstall file lists using only disposable notice payloads; unknown,
+missing, empty, linked, altered-font and altered-notice cases refuse.
+This is a source/packaging correction, not a native installer acceptance
+result, and does not turn on any experimental editor or add shortcuts.
