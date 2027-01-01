@@ -14,6 +14,10 @@ public final class HighProfilePlanesTest {
     }
 
     public static void main(String[] args) throws Exception {
+        try{HighProfileVideoRenderer.renderCurveFixtureForQa(null,null,null,null,new java.util.concurrent.atomic.AtomicBoolean(),b->{throw new AssertionError();});throw new AssertionError("ordinary curve unexpectedly reachable");}
+        catch(IOException e){check(e.getMessage().contains("separate QA look build required"));}
+        try{HighProfileVideoRenderer.readCurveFixtureSwatches(null,null,null,new java.util.concurrent.atomic.AtomicBoolean());throw new AssertionError("ordinary curve decode unexpectedly reachable");}
+        catch(IOException e){check(e.getMessage().contains("separate QA look build required"));}
         for (int stride : new int[]{1,2}) {
             ByteBuffer plane = ByteBuffer.allocate(100);
             byte[] pixels = new byte[20], result = new byte[20];

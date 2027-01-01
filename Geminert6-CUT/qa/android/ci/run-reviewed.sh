@@ -24,11 +24,13 @@ MODE="${CUT_QA_MODE:-r0}"
 export CUT_ANDROID_SOFTWARE_UI_QA=0
 export CUT_ANDROID_PAIRED_AV_QA=0
 export CUT_ANDROID_PAIRED_UI_QA=0
+export CUT_ANDROID_PAIRED_LOOK_QA=0
 case "$MODE" in
   r0) AGGREGATE=aggregate.py; export CUT_ANDROID_HIGH_FIXTURES=0 ;;
   high-profile) AGGREGATE=aggregate_high.py; export CUT_ANDROID_HIGH_FIXTURES=1 ;;
   software-only) AGGREGATE=aggregate_software.py; export CUT_ANDROID_HIGH_FIXTURES=0 ;;
   software-pair-ui) AGGREGATE=aggregate_paired_editor.py; export CUT_ANDROID_HIGH_FIXTURES=0 CUT_ANDROID_PAIRED_UI_QA=1 ;;
+  software-pair-look) AGGREGATE=aggregate_look.py; export CUT_ANDROID_HIGH_FIXTURES=0 CUT_ANDROID_PAIRED_LOOK_QA=1 ;;
   software-pair) AGGREGATE=aggregate_paired_av.py; export CUT_ANDROID_HIGH_FIXTURES=0 CUT_ANDROID_PAIRED_AV_QA=1 ;;
   software-ui) AGGREGATE=aggregate_software_ui.py; export CUT_ANDROID_HIGH_FIXTURES=0 CUT_ANDROID_SOFTWARE_UI_QA=1 ;;
   *) fail 'Unrecognized fixed Android QA mode.' ;;
@@ -152,7 +154,7 @@ for module in "$CUT/platform/android/bridge" "$CUT/bundle" "$SUITE"; do
   (cd "$module" && private_step 'Go module checksum verification' "$W/module.log" go mod verify)
 done
 private_step 'MediaContract/Go bridge host tests' "$W/host-tests.log" bash "$CUT/platform/android/tests/run-host.sh"
-if [[ "$MODE" == high-profile || "$MODE" == software-only || "$MODE" == software-ui || "$MODE" == software-pair || "$MODE" == software-pair-ui ]];then
+if [[ "$MODE" == high-profile || "$MODE" == software-only || "$MODE" == software-ui || "$MODE" == software-pair || "$MODE" == software-pair-ui || "$MODE" == software-pair-look ]];then
   # The archived build tree deliberately has no .github directory. Read
   # only these two exact reviewed workflow blobs from the checked commit
   # into a separate private folder; the static test must still compare
@@ -171,6 +173,8 @@ if [[ "$MODE" == high-profile || "$MODE" == software-only || "$MODE" == software
     private_step 'Software-only evidence parser unit tests' "$W/software-parser.log" env CUT_QA_WORKFLOW_SOURCE_ROOT="$WORKFLOW_REVIEW" python3 "$CUT/qa/android/test_software_profile.py"
   elif [[ "$MODE" == software-pair-ui ]];then
     private_step 'Paired editor evidence parser and aggregate tests' "$W/pair-ui-parser.log" env CUT_QA_WORKFLOW_SOURCE_ROOT="$WORKFLOW_REVIEW" python3 "$CUT/qa/android/test_paired_editor.py"
+  elif [[ "$MODE" == software-pair-look ]];then
+    private_step 'Isolated curve gate contract tests' "$W/look-parser.log" env CUT_QA_WORKFLOW_SOURCE_ROOT="$WORKFLOW_REVIEW" python3 "$CUT/qa/android/test_look.py"
   elif [[ "$MODE" == software-pair ]];then
     private_step 'Isolated software A/V evidence parser and aggregate tests' "$W/pair-parser.log" env CUT_QA_WORKFLOW_SOURCE_ROOT="$WORKFLOW_REVIEW" python3 "$CUT/qa/android/test_paired_av.py"
   else
@@ -190,6 +194,8 @@ PHASE=fixture-media
 private_step 'Actual embedded synthetic media frame grid/color/sample verification' "$W/fixture-media.log"   python3 "$CI/verify_fixture_media.py" --qualification-apk "$W/signed/test.apk" --out "$W/fixtures.json"
 if [[ "$MODE" == high-profile ]];then
   private_step 'Independent actual high-profile synthetic fixture clocks and motion' "$W/high-fixture-media.log" python3 "$CI/verify_high_fixture.py" --qualification-apk "$W/signed/test.apk" --out "$W/high-fixtures.json"
+elif [[ "$MODE" == software-pair-look ]];then
+  private_step 'Independent FFmpeg grade, 40 exact color charts, paired PCM and controls' "$W/look-fixture.log" bash "$CUT/platform/android/tests/look/run-host.sh" "$W/signed/test.apk" "$W/look-fixture.json"
 elif [[ "$MODE" == software-pair || "$MODE" == software-pair-ui ]];then
   private_step 'Signed paired fixture actual AAC edit and independent PCM beacon controls' "$W/pair-fixture.log" bash "$CUT/platform/android/tests/run-paired-fixture-host.sh" "$W/signed/test.apk"
   # Stamp the tested APK, never paths, decoded PCM, assets or raw output.

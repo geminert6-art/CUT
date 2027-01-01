@@ -1,0 +1,10 @@
+# CUT synthetic Amber Print: an original curve for gamma-coded RGB Rec.709 SDR.
+TITLE "Amber Print"
+LUT_1D_SIZE 5
+DOMAIN_MIN 0 0 0
+DOMAIN_MAX 1 1 1
+0.06 0.03 0.09
+0.34 0.19 0.16
+0.68 0.44 0.30
+0.88 0.71 0.54
+1.00 0.95 0.82

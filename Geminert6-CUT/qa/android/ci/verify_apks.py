@@ -73,9 +73,11 @@ PAIRED_RUNNER = "org.geminert6.cut.PairedAvQualification"
 
 PAIRED_EDITOR_RUNNER = "org.geminert6.cut.PairedEditorQualification"
 
-def validate_instrumentation(xml,paired_av=False,paired_ui=False):
-    require(not (paired_av and paired_ui),"separate paired engine and editor runner identities required")
-    expected = NATIVE_RUNNERS | ({PAIRED_RUNNER} if paired_av else set()) | ({PAIRED_EDITOR_RUNNER} if paired_ui else set())
+LOOK_RUNNER = "org.geminert6.cut.PairedLookQualification"
+
+def validate_instrumentation(xml,paired_av=False,paired_ui=False,look=False):
+    require(sum(map(bool,(paired_av,paired_ui,look)))<=1,"separate paired runner identities required")
+    expected = NATIVE_RUNNERS | ({PAIRED_RUNNER} if paired_av else set()) | ({PAIRED_EDITOR_RUNNER} if paired_ui else set()) | ({LOOK_RUNNER} if look else set())
     starts=list(re.finditer(r"(?m)^([ \t]*)E: instrumentation\b[^\n]*$",xml))
     require(len(starts)==len(expected),"qualification instrumentation runner count mismatch")
     names=set()
@@ -134,8 +136,8 @@ def validate_paired_editor_entry(xml, expected):
     return expected
 
 
-def actual(bt,app,test,software_ui=False,paired_av=False,paired_ui=False):
-    require(sum(map(bool,(software_ui,paired_av,paired_ui)))<=1,"separate software QA scopes are exclusive")
+def actual(bt,app,test,software_ui=False,paired_av=False,paired_ui=False,look=False):
+    require(sum(map(bool,(software_ui,paired_av,paired_ui,look)))<=1,"separate software QA scopes are exclusive")
     fps=[]
     for p,package in ((app,"org.geminert6.cut"),(test,"org.geminert6.cut.qualification")):
         require(p.is_file() and not p.is_symlink() and 0<p.stat().st_size<=128<<20,"bounded regular signed QA APK required")
@@ -170,7 +172,13 @@ def actual(bt,app,test,software_ui=False,paired_av=False,paired_ui=False):
             else:
                 require("assets/silent.mp4" in names and "assets/tone.mp4" in names and "assets/tone-reference.pcm" in names,"synthetic qualification media missing")
                 xml=checked([bt/"aapt2","dump","xmltree",p,"--file","AndroidManifest.xml"])
-                validate_instrumentation(xml,paired_av,paired_ui)
+                validate_instrumentation(xml,paired_av,paired_ui,look)
+                looks={"assets/amber-print.cube":32768,"assets/look-source.mp4":16<<20,"assets/look-plain.bin":3840,"assets/look-expected.bin":3840,"assets/look-audio.pcm":256000}
+                require(set(names)&set(looks)==(set(looks) if look else set()),"look fixtures outside their dedicated APK")
+                if look:
+                    for n,limit in looks.items():
+                        size=z.getinfo(n).file_size
+                        require((0<size<=limit) if n.endswith((".mp4",".cube")) else size==limit,"look fixture bounds")
                 pairfiles={"assets/paired-av.mp4","assets/paired-reference-trim.pcm"}
                 require((set(names)&pairfiles)==(pairfiles if paired_av or paired_ui else set()),"isolated paired fixtures in wrong scope")
                 if paired_av or paired_ui:require(0<z.getinfo("assets/paired-av.mp4").file_size<=96<<20 and z.getinfo("assets/paired-reference-trim.pcm").file_size==256000,"invalid isolated paired fixture bounds")
@@ -185,6 +193,7 @@ def actual(bt,app,test,software_ui=False,paired_av=False,paired_ui=False):
             "softwareUiInstrumentationRunner":"org.geminert6.cut.qualification/org.geminert6.cut.SoftwareUiEditorQualification",
             "softwareUiQaBuild":software_ui,"softwareUiFixtureProviderPrivate":bool(software_ui and provider_private),
             **({"pairedUiQaBuild":True,"pairedUiLauncherVerified":True,"pairedUiFixtureProviderPrivate":provider_private,"pairedUiInstrumentationRunner":"org.geminert6.cut.qualification/"+PAIRED_EDITOR_RUNNER} if paired_ui else {}),
+            **({"pairedLookQaBuild":True,"pairedLookInstrumentationRunner":"org.geminert6.cut.qualification/"+LOOK_RUNNER} if look else {}),
             **({"pairedAvQaBuild":True,"pairedAvInstrumentationRunner":"org.geminert6.cut.qualification/"+PAIRED_RUNNER} if paired_av else {})}
 
 
@@ -194,7 +203,8 @@ def main():
     p.add_argument("--software-ui",action="store_true")
     p.add_argument("--paired-av",action="store_true")
     p.add_argument("--paired-ui",action="store_true")
-    a=p.parse_args();v=actual(a.build_tools.resolve(),a.app.absolute(),a.test.absolute(),a.software_ui,a.paired_av,a.paired_ui)
+    p.add_argument("--paired-look",action="store_true")
+    a=p.parse_args();v=actual(a.build_tools.resolve(),a.app.absolute(),a.test.absolute(),a.software_ui,a.paired_av,a.paired_ui,a.paired_look)
     with a.out.open("x") as f:json.dump(v,f,sort_keys=True,indent=2);f.write("\n")
     print("Matched disposable signer, actual APK signatures/SDK/ABIs/16KiB ELF and ZIP alignment, no permissions, qualification runner verified.")
 

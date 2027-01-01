@@ -89,6 +89,8 @@ def finish_summary(path,status):
             gate["softwareOnlyUiQualified"]=False;gate["syntheticContentResolverQualified"]=False;gate["hardwareQualified"]=False;gate["passed"]=False
         if isinstance(gate,dict) and "pairedEditorSoftwareQualified" in gate:
             gate["pairedEditorSoftwareQualified"]=False;gate["syntheticPairedContentResolverQualified"]=False;gate["passed"]=False
+        if isinstance(gate,dict) and "pairedOneDimensionalLookQualified" in gate:
+            gate["pairedOneDimensionalLookQualified"]=False;gate["passed"]=False
         if isinstance(gate,dict) and "pairedAvSoftwareQualified" in gate:
             gate["pairedAvSoftwareQualified"]=False;gate["passed"]=False
     temp=path.with_name(".summary-cleanup.pending")

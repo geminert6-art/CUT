@@ -8,7 +8,9 @@ src="$here/../src/main/java/org/geminert6/cut"
 android="$ANDROID_HOME/platforms/android-36/android.jar"
 classes="$(mktemp -d)"
 trap 'rm -rf -- "$classes"' EXIT
-"$JAVA_HOME/bin/javac" --release 8 -cp "$android" -d "$classes" \
+# Mirror the ordinary app's compile-time false look switch for host clock and plane tests.
+printf 'package org.geminert6.cut; final class HighProfileQaBuild { static final boolean PAIRED_LOOK_QA=false; }\n' > "$classes/HighProfileQaBuild.java"
+"$JAVA_HOME/bin/javac" --release 8 -cp "$android" -d "$classes" "$classes/HighProfileQaBuild.java" \
   "$src/HighProfileClock.java" "$src/HighProfileCodecs.java" "$src/HighPairFormat.java" \
   "$src/HighProfilePlanes.java" "$src/HighProfileVideoRenderer.java" \
   "$here/host/HighProfileClockTest.java" "$here/host/HighProfilePlanesTest.java"

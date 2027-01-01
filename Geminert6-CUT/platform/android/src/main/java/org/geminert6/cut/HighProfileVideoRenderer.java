@@ -142,7 +142,7 @@ final class HighProfileVideoRenderer {
                        long frames, long first, long end, int bitrate, long byteLimit,
                        String decoderName, String encoderName, AtomicBoolean cancelled) throws Exception {
         return renderLane(context,source,w,h,rate,frames,first,end,bitrate,byteLimit,decoderName,encoderName,cancelled,
-                HighProfileCodecs.Lane.HARDWARE_ONLY);
+                HighProfileCodecs.Lane.HARDWARE_ONLY,null);
     }
 
     static File renderSoftwareOnlyForQualification(Context context, File source, int w, int h, HighProfileClock.Rate rate,
@@ -151,12 +151,62 @@ final class HighProfileVideoRenderer {
         if (!HighProfileCodecs.supportedSoftwareProfile(w,h,rate) || frames<1 || frames>96
                 || byteLimit<1 || byteLimit>(96L<<20)) throw bad("unqualified software-only render");
         return renderLane(context,source,w,h,rate,frames,first,end,bitrate,byteLimit,decoderName,encoderName,cancelled,
-                HighProfileCodecs.Lane.SOFTWARE_ONLY_EMULATOR);
+                HighProfileCodecs.Lane.SOFTWARE_ONLY_EMULATOR,null);
+    }
+
+    // Deliberately package-private and test-build-only. Ordinary paths always pass null.
+    interface SoftwareQaFrameLook {void apply(byte[] packed) throws IOException;}
+
+    static File renderCurveFixtureForQa(Context c,File source,String decoder,String encoder,
+            AtomicBoolean stop,SoftwareQaFrameLook look)throws Exception {
+        if(!HighProfileQaBuild.PAIRED_LOOK_QA||look==null)throw bad("separate QA look build required");
+        HighProfileClock.Rate rate=new HighProfileClock.Rate(30,1);
+        HighProfileCodecs.requireSoftwareGuest(1280,720,rate);
+        return renderLane(c,source,1280,720,rate,96,8,48,8_000_000,16L<<20,decoder,encoder,stop,
+                HighProfileCodecs.Lane.SOFTWARE_ONLY_EMULATOR,look);
+    }
+
+    /** Fresh named software decoder over the finished TWO-track MP4. Read Y,U,V
+     * from MediaCodec Image planes, not from our graded buffer or encode signatures.
+     * Fixed 8x4 test chart; the independent host generates the frame-wise oracle. */
+    static byte[] readCurveFixtureSwatches(Context c,File result,String decoder,AtomicBoolean stop)throws Exception {
+        if(!HighProfileQaBuild.PAIRED_LOOK_QA)throw bad("separate QA look build required");
+        HighProfileClock.Rate rate=new HighProfileClock.Rate(30,1);
+        HighProfileCodecs.requireSoftwareGuest(1280,720,rate);
+        HighProfileCodecs.Lane lane=HighProfileCodecs.Lane.SOFTWARE_ONLY_EMULATOR;
+        choose(1280,720,rate,false,0,decoder,lane);
+        File root=c.getNoBackupFilesDir().getCanonicalFile();
+        Budget budget=new Budget(c,stop,root,40,16L<<20);budget.guard(true);
+        byte[] raw=new byte[40*32*3];
+        try(OwnedFd fd=OwnedFd.open(root,result,false)){
+            decodeMode(fd,1280,720,rate,40,decoder,budget,lane,(ordinal,img)->{
+                Image.Plane[] plane=img.getPlanes();
+                for(int k=0;k<3;k++){
+                    int scale=k==0?1:2;
+                    Image.Plane p=plane[k];ByteBuffer src=p.getBuffer().duplicate();
+                    int stride=p.getRowStride(),pixel=p.getPixelStride(),base=src.position();
+                    for(int j=0;j<4;j++)for(int i=0;i<8;i++){
+                        int x=(80+160*i)/scale,y=(90+180*j)/scale, sum=0;
+                        for(int dy=-2;dy<2;dy++)for(int dx=-2;dx<2;dx++)
+                            sum+=src.get(base+(y+dy)*stride+(x+dx)*pixel)&255;
+                        raw[((int)ordinal*32+j*8+i)*3+k]=(byte)((sum+8)/16);
+                    }
+                }
+            },true);
+            StructStat named=Os.lstat(result.getPath());
+            if(named.st_dev!=fd.initial.st_dev||named.st_ino!=fd.initial.st_ino)throw bad("curve result replaced during readback");
+            fd.unchanged();
+        }
+        budget.guard(true); return raw;
     }
 
     private static File renderLane(Context context, File source, int w, int h, HighProfileClock.Rate rate,
             long frames, long first, long end, int bitrate, long byteLimit,
-            String decoderName, String encoderName, AtomicBoolean cancelled, HighProfileCodecs.Lane lane) throws Exception {
+            String decoderName, String encoderName, AtomicBoolean cancelled, HighProfileCodecs.Lane lane,
+            SoftwareQaFrameLook look) throws Exception {
+        if(look!=null && (!HighProfileQaBuild.PAIRED_LOOK_QA||lane!=HighProfileCodecs.Lane.SOFTWARE_ONLY_EMULATOR
+                ||w!=1280||h!=720||rate==null||rate.num!=30||rate.den!=1||frames!=96||first!=8||end!=48
+                ||byteLimit!=(16L<<20)||bitrate!=8_000_000))throw bad("unqualified curve fixture");
         HighProfileCodecs.validateRequest(w, h, rate, true, bitrate);
         validateRange(rate, frames, first, end, byteLimit);
         check(cancelled);
@@ -196,6 +246,7 @@ final class HighProfileVideoRenderer {
                     decode(original, w, h, rate, frames, decoderName, budget,lane, (ordinal, image) -> {
                         if (ordinal < first || ordinal >= end) return;
                         imagePixels(image, w, h, packed, false);
+                        if(look!=null)look.apply(packed);
                         HighProfilePlanes.signature(packed, w, h, expected);
                         signatures.write(expected);
                         enc.frame(ordinal - first, packed);

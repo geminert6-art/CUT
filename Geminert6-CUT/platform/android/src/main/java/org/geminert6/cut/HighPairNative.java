@@ -160,6 +160,15 @@ final class HighPairNative {
     // Private instrumented QA result. Caller must validate revision again before
     // any future user-facing publication; nothing here grants a SAF destination.
     static Output render(Context c,HighPairProject project,String expected,AtomicBoolean stop)throws Exception{
+        return renderPrivate(c,project,expected,stop,null);
+    }
+    static Output renderLookFixtureForQa(Context c,HighPairProject project,String expected,AtomicBoolean stop,
+            HighProfileVideoRenderer.SoftwareQaFrameLook look)throws Exception {
+        need(HighProfileQaBuild.PAIRED_LOOK_QA && look!=null);
+        return renderPrivate(c,project,expected,stop,look);
+    }
+    private static Output renderPrivate(Context c,HighPairProject project,String expected,AtomicBoolean stop,
+            HighProfileVideoRenderer.SoftwareQaFrameLook look)throws Exception{
         guard(c,stop);File root=c.getNoBackupFilesDir().getCanonicalFile();
         JSONObject st=new JSONObject(project.state()),paths=new JSONObject(project.files(expected));need(expected.equals(st.getString("revision")));
         File video=new File(paths.getString("Video")),pcm=new File(paths.getString("PCM"));
@@ -173,11 +182,13 @@ final class HighPairNative {
             long all=st.getLong("frames"),first=st.getLong("first"),end=st.getLong("end"),frames=st.getLong("outputFrames"),samples=st.getLong("outputSamples");
             need(all>=1&&all<=MAX&&first>=0&&first<end&&end<=all&&frames==end-first&&samples==frames*1600
                     &&st.getLong("firstSample")==first*1600&&st.getLong("endSample")==end*1600);
+            if(look!=null)need(HighProfileQaBuild.PAIRED_LOOK_QA&&all==96&&first==8&&end==48&&frames==40&&samples==64000);
             String ad;
             try(HighProfileVideoRenderer.OwnedFd original=HighProfileVideoRenderer.OwnedFd.open(root,new File(paths.getString("Original")),false);
                 HighProfileVideoRenderer.OwnedFd lease=HighProfileVideoRenderer.OwnedFd.open(root,pcm,false)){
                 ad=aacName(false,audioFormat(original));
-                rv=HighProfileVideoRenderer.renderSoftwareOnlyForQualification(c,video,W,H,rate(),all,first,end,8_000_000,16L<<20,vd,ve,stop);
+                rv=look==null?HighProfileVideoRenderer.renderSoftwareOnlyForQualification(c,video,W,H,rate(),all,first,end,8_000_000,16L<<20,vd,ve,stop):
+                        HighProfileVideoRenderer.renderCurveFixtureForQa(c,video,vd,ve,stop,look);
                 JSONObject segment=new JSONObject().put("outputEndSample",samples).put("originalAudio",new JSONObject().put("assetId","paired").put("gainMilliDb",0).put("sourceStartSample",first*1600).put("outputStartSample",0).put("outputEndSample",samples));
                 JSONObject meta=new JSONObject().put("audioChannels",2);
                 long[] audioPlan=NativeMedia.encodeAudio(new JSONArray().put(segment),samples,Collections.singletonMap("paired",new NativeMedia.Original(null,pcm,meta)),aud,ref,stop,label->{},null,null,ae,ad);
