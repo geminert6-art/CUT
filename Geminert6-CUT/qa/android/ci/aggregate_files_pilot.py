@@ -5,6 +5,7 @@ from aggregate_paired_editor import CI_PHASES,exact_phase_evidence
 TESTS=pathlib.Path(__file__).resolve().parents[3]/"platform/android/pilot/tests"
 sys.path.insert(0,str(TESTS))
 from files_guest_summary import STAGES
+from seed_owned_documents import STAGES as SEED_STAGES
 # These names identify only fixed synthetic documents, never published as paths.
 DOCS=("look-source.mp4","amber-print.cube","crossmix.cube","bad-domain.cube")
 OUTPUTS={"cut-pilot-1d-half.mp4":("1D",50),"cut-pilot-1d-full.mp4":("1D",100),"cut-pilot-3d-half.mp4":("3D",50),"cut-pilot-3d-full.mp4":("3D",100)}
@@ -32,20 +33,20 @@ def output_proof(v):
         if not isinstance(r,dict) or not is_sha(r.get("sha256")) or not exact(r,{"sha256":r["sha256"],"frames":40,"components":3840,"stereoPairs":64000,"channels":2,"exactClock":True,"wrongStrengthAndOrdinalRejected":True,"kind":kind,"strength":strength}):return False
         hashes.append(r["sha256"])
     return len(set(hashes))==4 and exact(v,{"passed":True,"sourceDocumentsUnchanged":True,"outputs":rows})
-def safe_trace(path):
-    states={p:"not-observed" for p in HOST}
+def safe_trace(path,stages=HOST):
+    states={p:"not-observed" for p in stages}
     try:
         if not path.is_file() or path.is_symlink() or path.stat().st_size>4096:return states
         rows=path.read_text().splitlines();i=0
         for pair in range(0,len(rows),2):
-            if i>=len(HOST) or rows[pair]!=HOST[i]+"\tstarted":return dict.fromkeys(HOST,"not-observed")
-            states[HOST[i]]="started"
+            if i>=len(stages) or rows[pair]!=stages[i]+"\tstarted":return dict.fromkeys(stages,"not-observed")
+            states[stages[i]]="started"
             if pair+1>=len(rows):break
             v=rows[pair+1]
-            if v==HOST[i]+"\tpassed":states[HOST[i]]="passed";i+=1
-            elif v==HOST[i]+"\tfailed" and pair+2==len(rows):states[HOST[i]]="failed";break
-            else:return dict.fromkeys(HOST,"not-observed")
-    except (OSError,UnicodeError):return dict.fromkeys(HOST,"not-observed")
+            if v==stages[i]+"\tpassed":states[stages[i]]="passed";i+=1
+            elif v==stages[i]+"\tfailed" and pair+2==len(rows):states[stages[i]]="failed";break
+            else:return dict.fromkeys(stages,"not-observed")
+    except (OSError,UnicodeError):return dict.fromkeys(stages,"not-observed")
     return states
 def aggregate(w,rc,lock):
     s=safe_json(w/"signing.json");sig=signing(s)
@@ -56,7 +57,8 @@ def aggregate(w,rc,lock):
     match=sig and exact(identity,{"androidApi":34,"mode":"color-pilot-files","appSha256":s["appSha256"],"testSha256":s["testSha256"],"installedAndPostApkDigestsVerified":True})
     hosts=exact_phase_evidence(w/"qualification/steps.tsv",[p+"\t"+state for p in HOST for state in ("started","passed")])
     phases=exact_phase_evidence(w/"results.tsv",[p+"\tpassed" for p in CI_PHASES])
-    ok=bool(type(rc) is int and rc==0 and sig and fixture and outputs and match and qualified_guest(guest) and hosts and phases
+    seed=exact_phase_evidence(w/"qualification/seed-steps.tsv",[p+"\t"+state for p in SEED_STAGES for state in ("started","passed")])
+    ok=bool(type(rc) is int and rc==0 and sig and fixture and outputs and match and qualified_guest(guest) and hosts and phases and seed
           and src["sourceBytesAndModesUnchanged"] and tools["actualPinsVerified"] and boot["passed"])
     gstage=guest.get("observedStages");gstage=gstage if isinstance(gstage,list) and gstage==list(STAGES[:len(gstage)]) else []
     fail=guest.get("firstFailedStage");fail=fail if fail in STAGES else None
@@ -68,6 +70,7 @@ def aggregate(w,rc,lock):
       "passed":ok,"source":src,"tools":tools,"guest":boot,"signatureVerified":sig,"independentFourReferencesVerified":fixture,
       "appSha256":s.get("appSha256") if is_sha(s.get("appSha256")) else None,"testSha256":s.get("testSha256") if is_sha(s.get("testSha256")) else None,
       "phases":status_rows(w/"results.tsv"),"hostDiagnostics":safe_trace(w/"qualification/steps.tsv"),"completeOrderedHostTrace":hosts,"completeOrderedCiStages":phases,
+      "seedDiagnostics":safe_trace(w/"qualification/seed-steps.tsv",SEED_STAGES),"completeOwnedSeedTrace":seed,
       "qualification":{"passed":ok,"actualSystemFilesColorPilotQualified":ok,"observedStages":gstage,"firstFailedStage":fail,"independentColorAudioReadbacks":safe_rows,
         "sourceDocumentsUnchanged":outputs,"installedAndPostApkDigestsVerified":bool(match),"physicalDeviceQualified":False,"hardwareQualified":False,"ordinaryReleaseQualified":False,"uhdQualified":False}}
 def main():

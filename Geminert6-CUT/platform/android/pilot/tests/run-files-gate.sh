@@ -30,7 +30,7 @@ TEST=org.geminert6.cut.colorpilot.qualification
 RUNNER=$TEST/$TEST.FilesQualification
 DOCS=(look-source.mp4 amber-print.cube crossmix.cube bad-domain.cube)
 OUTPUTS=(cut-pilot-1d-half.mp4 cut-pilot-1d-full.mp4 cut-pilot-3d-half.mp4 cut-pilot-3d-full.mp4)
-DIR=/sdcard/Download/CUT-Pilot-QA
+DIR=/storage/emulated/0/Download/CUT-Pilot-QA
 stage apk-preflight
 sha_match "$CUT_QA_APP" "$CUT_QA_APP_SHA256";sha_match "$CUT_QA_TEST" "$CUT_QA_TEST_SHA256"
 pass
@@ -54,16 +54,11 @@ stage fresh-target
 for package in org.geminert6.cut org.geminert6.cut.qualification "$APP" "$TEST";do
  if adb shell pm path "$package" 2>/dev/null | grep -q '^package:';then exit 4;fi
 done
-adb shell test ! -e "$DIR"
+adb shell test ! -e "$DIR";adb shell test ! -L "$DIR"
 pass
 stage seed-only-owned-documents
-adb shell mkdir "$DIR"
-for file in "${DOCS[@]}";do
- [[ -f "$CUT_FILES_FIXTURES/$file" && ! -L "$CUT_FILES_FIXTURES/$file" ]]
- adb push "$CUT_FILES_FIXTURES/$file" "$DIR/$file"
-done
+python3 -B "$HERE/seed_owned_documents.py" --adb "$CUT_QA_ADB" --fixtures "$CUT_FILES_FIXTURES" --fixture-report "$CUT_FILES_FIXTURE_REPORT" --trace "$CUT_QA_REPORT/seed-steps.tsv"
 exact_members(){ local n;for n in "$@";do printf '%s\n' "$n";done | LC_ALL=C sort; }
-[[ "$(adb shell ls -1 "$DIR" | tr -d '\r' | LC_ALL=C sort)" == "$(exact_members "${DOCS[@]}")" ]]
 pass
 install(){ local apk="$1" log="$2";adb install "$apk" > "$log" 2>&1 && tr -d '\r' < "$log" | grep -Fxq Success; }
 installed_sha(){ local package="$1" wanted="$2" path line
@@ -85,7 +80,7 @@ timeout 2400 "$CUT_QA_ADB" -s "$CUT_QA_SERIAL" shell am instrument -w -r --no-te
 python3 -B "$HERE/files_guest_summary.py" --log "$PRIVATE/runner.log" --exit-code "$rc" --out "$CUT_QA_REPORT/qualification.json"
 pass
 stage exact-local-readback
-[[ "$(adb shell ls -1 "$DIR" | tr -d '\r' | LC_ALL=C sort)" == "$(exact_members "${DOCS[@]}" "${OUTPUTS[@]}")" ]]
+[[ "$(adb shell ls -1A "$DIR" | tr -d '\r' | LC_ALL=C sort)" == "$(exact_members "${DOCS[@]}" "${OUTPUTS[@]}")" ]]
 mkdir -m 700 "$PRIVATE/readback"
 for file in "${DOCS[@]}" "${OUTPUTS[@]}";do
  adb shell test -f "$DIR/$file";adb shell test ! -L "$DIR/$file"

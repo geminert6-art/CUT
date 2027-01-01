@@ -1,6 +1,6 @@
 """Pure contracts for separate actual system Files gate; no guest or real Files."""
 from pathlib import Path
-import json,os,subprocess,sys,tempfile,unittest,xml.etree.ElementTree as ET
+import hashlib,json,os,subprocess,sys,tempfile,unittest,xml.etree.ElementTree as ET
 from unittest.mock import patch
 CUT=Path(__file__).resolve().parents[2];ROOT=CUT.parent
 TESTS=CUT/"platform/android/pilot/tests";CI=CUT/"qa/android/ci"
@@ -8,9 +8,80 @@ sys.path[:0]=[str(CI),str(TESTS)]
 from files_guest_summary import parse,STAGES,PREFIX
 from aggregate_files_pilot import HOST,OUTPUTS,DOCS,signing,refs,output_proof,qualified_guest,safe_trace,RUNNER,CI_PHASES,aggregate
 from cleanup_owned import finish_summary
+from seed_owned_documents import STAGES as SEED_STAGES, seed, Trace, SeedFailure, PRIMARY, DOWNLOAD, DIR, DOCS as SEED_DOCS
 from verify_files_pair import test_manifest
 from files_fixtures import matches
+class FakeOwnedGuest:
+    """In-memory file model, no emulator, no invocation of ADB."""
+    def __init__(self,*,delay=0,existing_parent=False,existing_child=False,symlink_parent=False,fail_push=False,corrupt=False,extra=False):
+        self.calls=[];self.wait=delay;self.dirs={PRIMARY};self.links=set();self.files={}
+        if existing_parent:self.dirs.add(DOWNLOAD)
+        if existing_child:self.dirs.update({DOWNLOAD,DIR})
+        if symlink_parent:self.links.add(DOWNLOAD)
+        self.fail_push=fail_push;self.corrupt=corrupt;self.extra=extra
+    def test(self,*args):
+        self.calls.append(("test",)+args);neg=args[0]=="!"
+        flag,path=args[1:] if neg else args
+        if path==PRIMARY and flag=="-d" and self.wait:
+            self.wait-=1;return False
+        got={"-d":path in self.dirs,"-w":path in self.dirs,"-L":path in self.links,"-e":path in self.dirs or path in self.files or path in self.links,"-f":path in self.files}[flag]
+        return not got if neg else got
+    def run(self,*args,timeout=15):
+        self.calls.append(args)
+        if args[:2]==("shell","mkdir"):
+            path=args[2]
+            if path not in (DOWNLOAD,DIR) or path in self.dirs or path in self.links:raise SeedFailure()
+            self.dirs.add(path);return ""
+        if args[0]=="push":
+            path,dest=args[1:]
+            if not dest.startswith(DIR+"/") or DIR not in self.dirs or dest in self.files or self.fail_push:raise SeedFailure()
+            raw=Path(path).read_bytes()
+            self.files[dest]=(raw[:-1]+bytes([raw[-1]^1])) if self.corrupt else raw
+            return ""
+        if args[:3]==("shell","ls","-1A"):
+            names=[f.rsplit("/",1)[-1] for f in self.files if f.startswith(DIR+"/")]
+            if self.extra and names:names.append(".unexpected")
+            return "\n".join(names)+("\n" if names else "")
+        if args[:4]==("shell","stat","-c","%s"):return str(len(self.files[args[-1]]))+"\n"
+        if args[:2]==("shell","sha256sum"):return hashlib.sha256(self.files[args[-1]]).hexdigest()+"  "+args[-1]+"\n"
+        raise AssertionError("Unexpected ADB command in model: "+repr(args))
+
 class FilesPilotTest(unittest.TestCase):
+    def test_owned_seed_mount_parent_and_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d=Path(tmp);files=d/"files";files.mkdir();report=d/"report.json";ids={}
+            for _,name,_ in SEED_DOCS:
+                p=files/name;p.write_bytes(("owned-synthetic-"+name).encode());ids[name]=hashlib.sha256(p.read_bytes()).hexdigest()
+            report.write_text(json.dumps({"passed":True,"documents":ids}))
+            for name,guest,fail in [
+                ("new",FakeOwnedGuest(delay=2),None),
+                ("parent",FakeOwnedGuest(existing_parent=True),None),
+                ("unmounted",FakeOwnedGuest(delay=10),"primary-storage"),
+                ("parent-link",FakeOwnedGuest(symlink_parent=True),"download-parent"),
+                ("child-exists",FakeOwnedGuest(existing_child=True),"exclusive-directory"),
+                ("push-failure",FakeOwnedGuest(fail_push=True),"source"),
+                ("bad-digest",FakeOwnedGuest(corrupt=True),"source"),
+                ("extra-hidden",FakeOwnedGuest(extra=True),"membership")]:
+                p=d/(name+".tsv");steps=Trace(p)
+                if fail:
+                    with self.assertRaises(SeedFailure):seed(guest,files,report,steps,sleeper=lambda _:None,attempts=4)
+                    self.assertEqual(safe_trace(p,SEED_STAGES)[fail],"failed")
+                else:
+                    seed(guest,files,report,steps,sleeper=lambda _:None,attempts=4)
+                    self.assertTrue(all(x=="passed" for x in safe_trace(p,SEED_STAGES).values()))
+                    self.assertEqual(len(guest.files),4)
+                    self.assertEqual(("shell","mkdir",DOWNLOAD) in guest.calls,name=="new")
+                self.assertFalse(any("rm" in call or "chmod" in call or "grant" in call for call in guest.calls))
+            p=files/SEED_DOCS[0][1];p.write_bytes(b"wrong")
+            guest=FakeOwnedGuest();trace=d/"bad-fixture.tsv"
+            with self.assertRaises(SeedFailure):seed(guest,files,report,Trace(trace),sleeper=lambda _:None)
+            self.assertEqual(guest.calls,[]);self.assertEqual(safe_trace(trace,SEED_STAGES)["local-fixtures"],"failed")
+    def test_seed_cli_refuses_nonhosted_before_adb(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            d=Path(tmp);trace=d/"seed-steps.tsv"
+            p=subprocess.run([sys.executable,"-B",str(TESTS/"seed_owned_documents.py"),"--adb",str(d/"forbidden"),"--fixtures",str(d/"f"),"--fixture-report",str(d/"x"),"--trace",str(trace)],env={"PATH":os.environ["PATH"]},capture_output=True,timeout=5)
+            self.assertNotEqual(p.returncode,0);self.assertFalse(trace.exists())
+
     def test_actual_ui_marker_order(self):
         rows=[PREFIX+"picker=actual-system-documentsui"]+[PREFIX+"stage="+s+" result=passed" for s in STAGES]+[PREFIX+"overall=passed","INSTRUMENTATION_CODE: -1"]
         text="\n".join(rows);self.assertTrue(qualified_guest(parse(text,0)))
@@ -66,8 +137,10 @@ class FilesPilotTest(unittest.TestCase):
                 (w/p).write_text(json.dumps(value))
             (w/"qualification/steps.tsv").write_text("".join(s+"\t"+r+"\n" for s in HOST for r in ("started","passed")))
             (w/"results.tsv").write_text("".join(s+"\tpassed\n" for s in CI_PHASES))
+            seed=w/"qualification/seed-steps.tsv";seed_good="".join(s+"\t"+r+"\n" for s in SEED_STAGES for r in ("started","passed"));seed.write_text(seed_good)
             with patch("aggregate_files_pilot.source_evidence",return_value={"sourceBytesAndModesUnchanged":True}),patch("aggregate_files_pilot.tool_evidence",return_value={"actualPinsVerified":True}),patch("aggregate_files_pilot.boot_evidence",return_value={"passed":True}):
                 good=aggregate(w,0,None);self.assertTrue(good["passed"]);self.assertFalse(aggregate(w,1,None)["passed"])
+                seed.write_text(SEED_STAGES[0]+"\tstarted\n"+SEED_STAGES[0]+"\tfailed\n");blocked=aggregate(w,0,None);self.assertFalse(blocked["passed"]);self.assertEqual(blocked["seedDiagnostics"][SEED_STAGES[0]],"failed");seed.write_text(seed_good)
                 p=w/"qualification/qualification.json";p.write_text(json.dumps({**q,"actualDocumentsUi":False}));self.assertFalse(aggregate(w,0,None)["passed"]);p.write_text(json.dumps(q))
                 p=w/"qualification/output-proof.json";p.write_text(json.dumps({**out,"sourceDocumentsUnchanged":False}));self.assertFalse(aggregate(w,0,None)["passed"])
                 self.assertNotIn(DOCS[0],json.dumps(good));self.assertNotIn(next(iter(OUTPUTS)),json.dumps(good))
@@ -83,7 +156,7 @@ class FilesPilotTest(unittest.TestCase):
         for forbidden in ("  push:","  pull_request:","self-hosted"):self.assertNotIn(forbidden,template)
         run=(CI/"run-reviewed.sh").read_text();self.assertIn("color-pilot-files) AGGREGATE=aggregate_files_pilot.py",run);self.assertIn('export CUT_ANDROID_WITH_TESTS=0',run)
         gate=(TESTS/"run-files-gate.sh").read_text()
-        for wanted in ("emulator-5584","tcp:localhost:5038","github-hosted","/sdcard/Download/CUT-Pilot-QA","pm list packages -s com.android.documentsui","installed_sha","output-proof.json"):
+        for wanted in ("emulator-5584","tcp:localhost:5038","github-hosted","/storage/emulated/0/Download/CUT-Pilot-QA","pm list packages -s com.android.documentsui","installed_sha","output-proof.json"):
             self.assertIn(wanted,gate)
         for forbidden in ("adb connect","pm grant","run-as","content insert","adb uninstall","install -r","shell rm -rf","ACTION_GET_CONTENT"):
             self.assertNotIn(forbidden,gate)
