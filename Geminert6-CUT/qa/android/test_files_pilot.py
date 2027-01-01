@@ -9,6 +9,7 @@ from files_guest_summary import parse,STAGES,PREFIX
 from aggregate_files_pilot import HOST,OUTPUTS,DOCS,signing,refs,output_proof,qualified_guest,safe_trace,RUNNER,CI_PHASES,aggregate
 from cleanup_owned import finish_summary
 from seed_owned_documents import STAGES as SEED_STAGES, seed, Trace, SeedFailure, PRIMARY, DOWNLOAD, DIR, DOCS as SEED_DOCS
+from registration_summary import parse as parse_registration,qualified as registration_qualified,sanitized as registration_sanitized,FULL,SHORT,PACKAGE,CLASS,TARGET
 from verify_files_pair import test_manifest
 from files_fixtures import matches
 class FakeOwnedGuest:
@@ -82,6 +83,28 @@ class FilesPilotTest(unittest.TestCase):
             p=subprocess.run([sys.executable,"-B",str(TESTS/"seed_owned_documents.py"),"--adb",str(d/"forbidden"),"--fixtures",str(d/"f"),"--fixture-report",str(d/"x"),"--trace",str(trace)],env={"PATH":os.environ["PATH"]},capture_output=True,timeout=5)
             self.assertNotEqual(p.returncode,0);self.assertFalse(trace.exists())
 
+    def test_exact_instrumentation_registration_spellings(self):
+        for row,form in ((FULL,"full"),(SHORT,"relative")):
+            for ending in ("","\n","\r\n"):
+                evidence=parse_registration((row+ending).encode(),0)
+                self.assertTrue(registration_qualified(evidence));self.assertEqual(evidence["representation"],form)
+        for bad,category in [
+                (b"","missing"),(b"\r\n","missing"),(b"x"*4097,"over-limit"),(b"\xff","malformed"),
+                ((FULL+"\n"+FULL+"\n").encode(),"multiple-or-extra"),
+                ((SHORT+"\n\n").encode(),"multiple-or-extra"),((SHORT+"\rX").encode(),"multiple-or-extra"),
+                ((" "+SHORT).encode(),"malformed"),((SHORT+" ").encode(),"malformed"),
+                (SHORT.replace("instrumentation:","instrumentation:/some/private.apk=").encode(),"malformed"),
+                (SHORT.replace(PACKAGE+"/",PACKAGE+".other/").encode(),"wrong-package"),
+                (SHORT.replace("/.FilesQualification","/FilesQualification").encode(),"wrong-class"),
+                (SHORT.replace("/.FilesQualification","/.FilesQualificationOther").encode(),"wrong-class"),
+                (SHORT.replace("/.FilesQualification","/..FilesQualification").encode(),"wrong-class"),
+                (FULL.replace(CLASS,CLASS+".Nested").encode(),"wrong-class"),
+                (SHORT.replace("target="+TARGET,"target="+TARGET+".other").encode(),"wrong-target")]:
+            evidence=parse_registration(bad,0)
+            self.assertFalse(registration_qualified(evidence));self.assertEqual(evidence["failureCategory"],category)
+        self.assertEqual(parse_registration(SHORT.encode(),1)["failureCategory"],"command-failed")
+        self.assertEqual(parse_registration(SHORT.encode(),False)["failureCategory"],"command-failed")
+        self.assertEqual(registration_sanitized({"passed":False,"representation":"/private/uri","failureCategory":"secret payload"}),{"passed":False,"representation":None,"failureCategory":"unavailable"})
     def test_actual_ui_marker_order(self):
         rows=[PREFIX+"picker=actual-system-documentsui"]+[PREFIX+"stage="+s+" result=passed" for s in STAGES]+[PREFIX+"overall=passed","INSTRUMENTATION_CODE: -1"]
         text="\n".join(rows);self.assertTrue(qualified_guest(parse(text,0)))
@@ -137,9 +160,14 @@ class FilesPilotTest(unittest.TestCase):
                 (w/p).write_text(json.dumps(value))
             (w/"qualification/steps.tsv").write_text("".join(s+"\t"+r+"\n" for s in HOST for r in ("started","passed")))
             (w/"results.tsv").write_text("".join(s+"\tpassed\n" for s in CI_PHASES))
+            registration=w/"qualification/registration.json";registration.write_text(json.dumps(parse_registration(SHORT.encode(),0)))
             seed=w/"qualification/seed-steps.tsv";seed_good="".join(s+"\t"+r+"\n" for s in SEED_STAGES for r in ("started","passed"));seed.write_text(seed_good)
             with patch("aggregate_files_pilot.source_evidence",return_value={"sourceBytesAndModesUnchanged":True}),patch("aggregate_files_pilot.tool_evidence",return_value={"actualPinsVerified":True}),patch("aggregate_files_pilot.boot_evidence",return_value={"passed":True}):
                 good=aggregate(w,0,None);self.assertTrue(good["passed"]);self.assertFalse(aggregate(w,1,None)["passed"])
+                self.assertTrue(good["exactInstrumentationRegistrationVerified"]);self.assertEqual(good["registrationDiagnostics"]["representation"],"relative")
+                registration.write_text(json.dumps(parse_registration(SHORT.replace("/.FilesQualification","/.Other").encode(),0)))
+                rejected=aggregate(w,0,None);self.assertFalse(rejected["passed"]);self.assertEqual(rejected["registrationDiagnostics"]["failureCategory"],"wrong-class")
+                registration.unlink();self.assertFalse(aggregate(w,0,None)["passed"]);registration.write_text(json.dumps(parse_registration(FULL.encode(),0)))
                 seed.write_text(SEED_STAGES[0]+"\tstarted\n"+SEED_STAGES[0]+"\tfailed\n");blocked=aggregate(w,0,None);self.assertFalse(blocked["passed"]);self.assertEqual(blocked["seedDiagnostics"][SEED_STAGES[0]],"failed");seed.write_text(seed_good)
                 p=w/"qualification/qualification.json";p.write_text(json.dumps({**q,"actualDocumentsUi":False}));self.assertFalse(aggregate(w,0,None)["passed"]);p.write_text(json.dumps(q))
                 p=w/"qualification/output-proof.json";p.write_text(json.dumps({**out,"sourceDocumentsUnchanged":False}));self.assertFalse(aggregate(w,0,None)["passed"])

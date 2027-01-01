@@ -6,6 +6,7 @@ TESTS=pathlib.Path(__file__).resolve().parents[3]/"platform/android/pilot/tests"
 sys.path.insert(0,str(TESTS))
 from files_guest_summary import STAGES
 from seed_owned_documents import STAGES as SEED_STAGES
+from registration_summary import qualified as registration_qualified,sanitized as registration_sanitized
 # These names identify only fixed synthetic documents, never published as paths.
 DOCS=("look-source.mp4","amber-print.cube","crossmix.cube","bad-domain.cube")
 OUTPUTS={"cut-pilot-1d-half.mp4":("1D",50),"cut-pilot-1d-full.mp4":("1D",100),"cut-pilot-3d-half.mp4":("3D",50),"cut-pilot-3d-full.mp4":("3D",100)}
@@ -54,11 +55,12 @@ def aggregate(w,rc,lock):
     fixture=refs(safe_json(w/"files-fixture.json"));guest=safe_json(w/"qualification/qualification.json")
     proof=safe_json(w/"qualification/output-proof.json");outputs=output_proof(proof)
     identity=safe_json(w/"qualification/identity.json")
+    registration=safe_json(w/"qualification/registration.json");registered=registration_qualified(registration)
     match=sig and exact(identity,{"androidApi":34,"mode":"color-pilot-files","appSha256":s["appSha256"],"testSha256":s["testSha256"],"installedAndPostApkDigestsVerified":True})
     hosts=exact_phase_evidence(w/"qualification/steps.tsv",[p+"\t"+state for p in HOST for state in ("started","passed")])
     phases=exact_phase_evidence(w/"results.tsv",[p+"\tpassed" for p in CI_PHASES])
     seed=exact_phase_evidence(w/"qualification/seed-steps.tsv",[p+"\t"+state for p in SEED_STAGES for state in ("started","passed")])
-    ok=bool(type(rc) is int and rc==0 and sig and fixture and outputs and match and qualified_guest(guest) and hosts and phases and seed
+    ok=bool(type(rc) is int and rc==0 and sig and fixture and outputs and match and qualified_guest(guest) and hosts and phases and seed and registered
           and src["sourceBytesAndModesUnchanged"] and tools["actualPinsVerified"] and boot["passed"])
     gstage=guest.get("observedStages");gstage=gstage if isinstance(gstage,list) and gstage==list(STAGES[:len(gstage)]) else []
     fail=guest.get("firstFailedStage");fail=fail if fail in STAGES else None
@@ -71,6 +73,7 @@ def aggregate(w,rc,lock):
       "appSha256":s.get("appSha256") if is_sha(s.get("appSha256")) else None,"testSha256":s.get("testSha256") if is_sha(s.get("testSha256")) else None,
       "phases":status_rows(w/"results.tsv"),"hostDiagnostics":safe_trace(w/"qualification/steps.tsv"),"completeOrderedHostTrace":hosts,"completeOrderedCiStages":phases,
       "seedDiagnostics":safe_trace(w/"qualification/seed-steps.tsv",SEED_STAGES),"completeOwnedSeedTrace":seed,
+      "registrationDiagnostics":registration_sanitized(registration),"exactInstrumentationRegistrationVerified":registered,
       "qualification":{"passed":ok,"actualSystemFilesColorPilotQualified":ok,"observedStages":gstage,"firstFailedStage":fail,"independentColorAudioReadbacks":safe_rows,
         "sourceDocumentsUnchanged":outputs,"installedAndPostApkDigestsVerified":bool(match),"physicalDeviceQualified":False,"hardwareQualified":False,"ordinaryReleaseQualified":False,"uhdQualified":False}}
 def main():

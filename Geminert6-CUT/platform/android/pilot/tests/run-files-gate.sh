@@ -72,7 +72,9 @@ stage install-test
 install "$CUT_QA_TEST" "$PRIVATE/install-test";installed_sha "$TEST" "$CUT_QA_TEST_SHA256"
 pass
 stage registration
-[[ "$(adb shell pm list instrumentation "$APP" | tr -d '\r')" == "instrumentation:$RUNNER (target=$APP)" ]]
+registration_rc=0
+adb shell pm list instrumentation "$APP" > "$PRIVATE/registration.log" 2>&1 || registration_rc=$?
+python3 -B "$HERE/registration_summary.py" --log "$PRIVATE/registration.log" --exit-code "$registration_rc" --out "$CUT_QA_REPORT/registration.json"
 pass
 stage actual-files-ui
 rc=0
