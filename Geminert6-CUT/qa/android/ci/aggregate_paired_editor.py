@@ -1,7 +1,11 @@
 """Fail-closed aggregate of the separate, synthetic, private Android paired editor widget gate."""
 import argparse,json,pathlib,sys
-from aggregate import PHASES,approved_signing,boot_evidence,fixture_evidence,gate_diagnostics,is_sha,safe_json,source_evidence,status_rows,tool_evidence
+from aggregate import approved_signing,boot_evidence,fixture_evidence,gate_diagnostics,is_sha,safe_json,source_evidence,status_rows,tool_evidence
 from paired_editor_summary import STAGES,trace_complete,successful_evidence,sanitize
+# Existing run-reviewed.sh observes KVM accessibility early, but only records
+# the phase as passed after the pinned emulator's actual acceleration check,
+# which occurs AFTER both fixture checks. Do not reorder any legacy lane.
+CI_PHASES=("source","tools","build","sign","fixture-media","kvm","boot","instrumentation","source-after")
 PAIR_UI_RUNNER="org.geminert6.cut.qualification/org.geminert6.cut.PairedEditorQualification"
 
 def sign_paired_editor(v):
@@ -31,7 +35,7 @@ def aggregate_editor(work,exit_code,lock):
         trace=work/"qualification/steps.tsv";host_complete=(trace.is_file() and not trace.is_symlink()
           and trace.stat().st_size<4096 and trace_complete(trace.read_text()) and diagnostics["traceValid"] is True)
     except (OSError,UnicodeError):host_complete=False
-    expected=[p+"\tpassed" for p in PHASES];phases_ok=exact_phase_evidence(work/"results.tsv",expected)
+    expected=[p+"\tpassed" for p in CI_PHASES];phases_ok=exact_phase_evidence(work/"results.tsv",expected)
     passed=bool(type(exit_code) is int and exit_code==0 and phases_ok and host_complete and signature and match
       and paired_fixture and source["sourceBytesAndModesUnchanged"] and tools["actualPinsVerified"]
       and boot["passed"] and fixture["passed"] and successful_evidence(q))

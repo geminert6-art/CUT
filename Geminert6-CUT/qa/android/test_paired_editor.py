@@ -1,9 +1,8 @@
 """Host contract and negative cases only. No mock can qualify an Android Activity or hardware."""
-import hashlib,json,os,pathlib,subprocess,sys,tempfile,unittest,xml.etree.ElementTree as ET
+import hashlib,json,os,pathlib,re,subprocess,sys,tempfile,unittest,xml.etree.ElementTree as ET
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parent/"ci"))
 import paired_editor_summary as pe
-from aggregate import PHASES
-from aggregate_paired_editor import PAIR_UI_RUNNER,aggregate_editor
+from aggregate_paired_editor import CI_PHASES,PAIR_UI_RUNNER,aggregate_editor
 from cleanup_owned import finish_summary
 from provision import read_lock,LOCK
 from ci.verify_apks import validate_paired_editor_entry,validate_qa_provider,validate_instrumentation,NATIVE_RUNNERS,PAIRED_EDITOR_RUNNER
@@ -67,6 +66,7 @@ class PairedEditorContracts(unittest.TestCase):
             b"github.actor == github.repository_owner",b"github.event.repository.private == false",b"persist-credentials: false"):
             self.assertIn(mark,normal)
         script=(ROOT/'qa/android/ci/run-reviewed.sh').read_text()
+        self.assertEqual(tuple(re.findall(r"\brecord ([a-z-]+) passed(?:\s|$)",script)),CI_PHASES)
         self.assertIn('export CUT_ANDROID_PAIRED_UI_QA=0',script)
         self.assertIn('software-pair-ui) AGGREGATE=aggregate_paired_editor.py; export CUT_ANDROID_HIGH_FIXTURES=0 CUT_ANDROID_PAIRED_UI_QA=1',script)
         self.assertIn('CUT_QA_WORKFLOW_SOURCE_ROOT="$WORKFLOW_REVIEW" python3 "$CUT/qa/android/test_paired_editor.py"',script)
@@ -115,7 +115,7 @@ class PairedEditorContracts(unittest.TestCase):
             save("fixtures.json",{"fixtures":fixtures,"passed":True})
             boot={"emulator":lock["emulator"],"guestApi":34,"guestAbi":"x86_64","kernelQemu":True,"kvmUsable":True,"onlyOwnedGuest":True}
             save("boot.json",boot)
-            phases=[p+"\tpassed\n" for p in PHASES];(w/"results.tsv").write_text("".join(phases))
+            phases=[p+"\tpassed\n" for p in CI_PHASES];(w/"results.tsv").write_text("".join(phases))
             trace=[step+"\tstarted\n"+step+"\tpassed\n" for step in pe.HOST];(w/"qualification/steps.tsv").write_text("".join(trace))
             def run():return aggregate_editor(w,0,LOCK)
             good=run();self.assertTrue(good["passed"]);self.assertTrue(good["qualification"]["pairedEditorSoftwareQualified"])
@@ -133,7 +133,8 @@ class PairedEditorContracts(unittest.TestCase):
             for rows in (trace[:-1],trace[::-1],trace+trace[-1:],[]):
                 (w/"qualification/steps.tsv").write_text("".join(rows));rejected()
             (w/"qualification/steps.tsv").write_text("".join(trace))
-            for rows in (phases[:-1],phases[::-1],phases+phases[-1:],[]):
+            early_kvm=[phases[0],phases[5],*phases[1:5],*phases[6:]]
+            for rows in (phases[:-1],phases[::-1],phases+phases[-1:],early_kvm,[]):
                 (w/"results.tsv").write_text("".join(rows));rejected()
             (w/"results.tsv").write_text("".join(phases))
             self.assertFalse(aggregate_editor(w,1,LOCK)["passed"])
