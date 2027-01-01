@@ -4,8 +4,12 @@ import "errors"
 
 var ErrMedia = errors.New("approved trim tool verification failed")
 var ErrWindows = errors.New("native x64 Windows required")
+var ErrStandardUser = errors.New("non-elevated standard Windows user required")
 
 func Problem(e error) string {
+	if errors.Is(e, ErrStandardUser) {
+		return "standard-user"
+	}
 	if errors.Is(e, ErrMedia) {
 		return "media"
 	}
@@ -24,5 +28,25 @@ func Message(code string) string {
 		return "CUT could not open its private trim room. Quit any other trim window first. The pilot requires a private LocalAppData on fixed NTFS; do not change existing folders or delete projects."
 	default:
 		return "The local trim host did not return a valid startup result."
+	}
+}
+
+// Preserve the old trim wording and add truthful room-specific actionable
+// startup errors without reflecting local paths or confidential tool data.
+func MessageFor(scope, code string) string {
+	if scope != EffectsScope {
+		return Message(code)
+	}
+	switch code {
+	case "standard-user":
+		return "Open Effects Room as a non-elevated standard Windows user. Do not change account security or existing folders."
+	case "media":
+		return "Effects Room did not run the selected tools. Choose the original verified Gyan 7.1.1 archive and its matching local ffmpeg.exe/ffprobe.exe."
+	case "platform":
+		return "Effects Room requires native Windows x64. Ordinary CUT is unchanged."
+	case "startup":
+		return "Could not open the separate private Effects Room. Quit another Effects Room window first. A private fixed NTFS LocalAppData is required."
+	default:
+		return "No verified local Effects Room startup result."
 	}
 }

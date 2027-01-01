@@ -40,6 +40,7 @@ type highWorkspace struct {
 	root           string
 	identity       os.FileInfo
 	native         nativeHighCollection
+	effectsPilot   bool                 // separate private 720p30 Effects Room
 	trimPilot      bool                 // shipping candidate; set only by the separate opt-in Windows x64 constructor
 	nativeDirect   nativeHighDirectHost // internal qualification or isolated Windows x64 trim app
 	active         *highProject
@@ -290,7 +291,7 @@ func (h *highWorkspace) activate(p *highProject) {
 	// A pilot download ticket is valid only within its uninterrupted open
 	// project scope. Switching away retires its read pins, not saved media.
 	_, effectHost := h.nativeDirect.(nativeHighLUTHost)
-	if (h.trimPilot || effectHost) && h.nativeDirect != nil && old != nil && old.Meta.ID != p.Meta.ID {
+	if (h.trimPilot || h.effectsPilot || effectHost) && h.nativeDirect != nil && old != nil && old.Meta.ID != p.Meta.ID {
 		h.nativeDirect.close()
 	}
 	h.active = p
@@ -453,6 +454,10 @@ func highReadObjectBounded(w http.ResponseWriter, r *http.Request, limit int64) 
 	return object(b)
 }
 func (h *highWorkspace) respond(w http.ResponseWriter) {
+	if h.effectsPilot {
+		h.effectsRespond(w)
+		return
+	}
 	if h.trimPilot {
 		h.trimRespond(w)
 		return
@@ -586,7 +591,7 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "Invalid bounded JSON command")
 		return
 	}
-	if h.trimPilot && (path == "/api/high/import/start" || path == "/api/high/import/finish" || path == "/api/high/jobs/cancel-request") && (h.active == nil || !h.pinned(o)) {
+	if h.pilotLimited() && (path == "/api/high/import/start" || path == "/api/high/import/finish" || path == "/api/high/jobs/cancel-request") && (h.active == nil || !h.pinned(o)) {
 		fail(w, 409, "Current protected trim scope required")
 		return
 	}
@@ -760,7 +765,7 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		c, e := timeline2.ParseCommand(o["command"])
-		if e != nil || c.Op == "pilot-trim-v1" || c.Op == "add-source" {
+		if e != nil || c.Op == "pilot-trim-v1" || c.Op == "pilot-effects-v1" || c.Op == "add-source" {
 			fail(w, 400, "Unsupported command; source receipts require verified import")
 			return
 		}
@@ -819,3 +824,5 @@ func (h *highWorkspace) busy() bool {
 	defer h.mu.Unlock()
 	return h.highBusy()
 }
+
+func (h *highWorkspace) pilotLimited() bool { return h.trimPilot || h.effectsPilot }

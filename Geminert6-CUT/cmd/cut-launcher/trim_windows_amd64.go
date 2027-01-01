@@ -96,7 +96,13 @@ func openTrimEditor(system, address string) error {
 	}
 	return errors.New("Microsoft Edge must be installed locally to open the Windows trim pilot")
 }
-func runWindowsTrimPilot(args []string) error {
+func runWindowsTrimPilot(args []string) error    { return runWindowsPrivatePilot(args, false) }
+func runWindowsEffectsPilot(args []string) error { return runWindowsPrivatePilot(args, true) }
+func runWindowsPrivatePilot(args []string, effects bool) error {
+	mode, scope, title := "--windows-trim-pilot", trimtools.Scope, "CUT Trim"
+	if effects {
+		mode, scope, title = "--windows-effects-pilot", trimtools.EffectsScope, "CUT Effects Room"
+	}
 	system, e := pilotSystemDir()
 	if e != nil {
 		return e
@@ -110,11 +116,11 @@ func runWindowsTrimPilot(args []string) error {
 			return errors.New("Windows file dialogs are unavailable; use the explicit trim-pilot file paths")
 		}
 		defer ole.NewProc("CoUninitialize").Call()
-		a, e := pickPilotFile(system, "CUT Trim — authorize the original verified Gyan FFmpeg 7.1.1 full-build ZIP", "Release archive (*.zip)\x00*.zip")
+		a, e := pickPilotFile(system, title+" — authorize the original verified Gyan FFmpeg 7.1.1 full-build ZIP", "Release archive (*.zip)\x00*.zip")
 		if e != nil {
 			return e
 		}
-		f, e := pickPilotFile(system, "CUT Trim — authorize extracted ffmpeg.exe and its sibling ffprobe.exe", "Expected tool (ffmpeg.exe)\x00ffmpeg.exe")
+		f, e := pickPilotFile(system, title+" — authorize extracted ffmpeg.exe and its sibling ffprobe.exe", "Expected tool (ffmpeg.exe)\x00ffmpeg.exe")
 		if e != nil {
 			return e
 		}
@@ -132,5 +138,5 @@ func runWindowsTrimPilot(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	return launchHost(ctx, host, append([]string{"--windows-trim-pilot"}, args...), func(url string) error { return openTrimEditor(system, url) }, trimtools.Scope)
+	return launchHost(ctx, host, append([]string{mode}, args...), func(url string) error { return openTrimEditor(system, url) }, scope)
 }

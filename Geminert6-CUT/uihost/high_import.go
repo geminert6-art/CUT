@@ -144,7 +144,7 @@ func (h *highWorkspace) startImport(w http.ResponseWriter, r *http.Request, o ma
 		fail(w, 400, "Invalid source receipt or byte ceiling")
 		return
 	}
-	if h.trimPilot && (kind != "video" || size > 4<<20) {
+	if h.pilotLimited() && (kind != "video" || size > 4<<20) {
 		fail(w, 400, "One silent MP4 of at most 4 MiB is required")
 		return
 	}
@@ -165,7 +165,7 @@ func (h *highWorkspace) startImport(w http.ResponseWriter, r *http.Request, o ma
 		fail(w, 409, "Source selection requires current idle workspace")
 		return
 	}
-	if h.trimPilot {
+	if h.pilotLimited() {
 		doc, x := h.active.J.Document()
 		if x != nil || !timeline2.PilotShape(doc) || len(doc.Sources) != 0 {
 			fail(w, 409, "Create a new trim project for a different source")
@@ -373,12 +373,12 @@ func (h *highWorkspace) verifyImport(j *highImport) {
 		} else if j.Kind == "video" {
 			var v timeline2.Video
 			var x error
-			if h.trimPilot {
+			if h.pilotLimited() {
 				v, x = streammedia.DiscoverWindowsTrimVideo(ctx, t.FFprobe, path)
 			} else {
 				v, x = streammedia.DiscoverDirectVideo(ctx, t.FFprobe, path, timeline2.MaxFrames)
 			}
-			if h.trimPilot && x == nil && !timeline2.PilotVideo(&v) {
+			if h.pilotLimited() && x == nil && !timeline2.PilotVideo(&v) {
 				x = errors.New("not an exact silent 720p30 source")
 			}
 			e = x
@@ -437,7 +437,7 @@ func (h *highWorkspace) verifyImport(j *highImport) {
 			e = ce
 		}
 	}
-	if e == nil && j.native == nil && !h.trimPilot && src.Still == nil {
+	if e == nil && j.native == nil && !h.pilotLimited() && src.Still == nil {
 		proxyFiles, e = h.prepareProxy(j, src, pcm, hash, norm)
 	}
 	h.mu.Lock()

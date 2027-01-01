@@ -17,12 +17,21 @@ import (
 	"time"
 )
 
-func startWindowsTrimPilot(args []string) error {
+func startWindowsTrimPilot(args []string) error    { return startWindowsPrivatePilot(args, false) }
+func startWindowsEffectsPilot(args []string) error { return startWindowsPrivatePilot(args, true) }
+func startWindowsPrivatePilot(args []string, effects bool) error {
 	archive, ff, fp, e := trimtools.Arguments(args)
 	if e != nil {
 		return e
 	}
-	env, e := timeline2.OpenWindowsTrimEnvironment(archive, ff, fp)
+	openEnvironment := timeline2.OpenWindowsTrimEnvironment
+	marker, scope := "CUT qualified Windows trim private collection v1\n", trimtools.Scope
+	if effects {
+		openEnvironment = timeline2.OpenWindowsEffectsEnvironment
+		marker = windowsEffectsRoomMarker
+		scope = trimtools.EffectsScope
+	}
+	env, e := openEnvironment(archive, ff, fp)
 	if e != nil {
 		return e
 	}
@@ -44,14 +53,20 @@ func startWindowsTrimPilot(args []string) error {
 	t := mediaTools{FFmpeg: env.FFmpeg, FFprobe: env.FFprobe}
 	root := env.Root
 	env.Root = nil // collection owns and closes this handle
-	x, e := initWindowsHighCollection(root, env.Collection, t, env.Fresh, "CUT qualified Windows trim private collection v1\n")
+	x, e := initWindowsHighCollection(root, env.Collection, t, env.Fresh, marker)
 	if e != nil {
 		return e
 	}
 	x.nativeDirect = &windowsDirectHost{}
-	x.trimPilot = true
+	x.trimPilot = !effects
+	x.effectsPilot = effects
 	defer x.close()
-	static, e := trimStatic()
+	ui := trimStatic
+	if effects {
+		x.nativeDirect = &windowsEffectsHost{windowsDirectHost: &windowsDirectHost{}}
+		ui = effectsRoomStatic
+	}
+	static, e := ui()
 	if e != nil {
 		return e
 	}
@@ -70,7 +85,7 @@ func startWindowsTrimPilot(args []string) error {
 	h.trimOnly = true
 	h.Stop = stop
 	server := &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 90 * time.Second, WriteTimeout: 3 * time.Minute, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return app }}
-	if e = json.NewEncoder(os.Stdout).Encode(map[string]string{"url": h.origin + "/?open=" + h.bootstrap, "origin": h.origin, "scope": trimtools.Scope}); e != nil {
+	if e = json.NewEncoder(os.Stdout).Encode(map[string]string{"url": h.origin + "/?open=" + h.bootstrap, "origin": h.origin, "scope": scope}); e != nil {
 		return e
 	}
 	done := make(chan struct{})

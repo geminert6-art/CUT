@@ -3,6 +3,7 @@ package trimtools
 import "errors"
 
 const Scope = "CUT local Windows 720p30 trim pilot"
+const EffectsScope = "CUT local Windows 720p30 effects room"
 
 // Fixed grammar: mixed R0 options, duplicate flags, relative paths (further
 // checked using Windows-specific path policy) or a host override never work.

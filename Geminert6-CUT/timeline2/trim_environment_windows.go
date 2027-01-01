@@ -161,8 +161,63 @@ func trimCheckMedia(e *WindowsTrimEnvironment, archive, ff, probe string) error 
 }
 
 const trimFolder = "Geminert6-CUT-Windows-Trim-Pilot-v1"
+const effectsRoomFolder = "Geminert6-CUT-Windows-Effects-Room-v1"
 
 func OpenWindowsTrimEnvironment(archive, ff, probe string) (*WindowsTrimEnvironment, error) {
+	return openWindowsPilotEnvironment(archive, ff, probe, trimFolder)
+}
+
+// Same pinned-media and ordinary-handle policy, fixed different folder and
+// independent zero-share session lease. Refuse elevation/effective admin
+// before any tool provisioning, project write or session bind.
+func OpenWindowsEffectsEnvironment(archive, ff, probe string) (*WindowsTrimEnvironment, error) {
+	if err := standardEffectsToken(); err != nil {
+		return nil, err
+	}
+	return openWindowsPilotEnvironment(archive, ff, probe, effectsRoomFolder)
+}
+func standardEffectsToken() error {
+	sys, _, e := winTrimFolders()
+	if e != nil {
+		return errors.Join(trimtools.ErrStandardUser, e)
+	}
+	proc, e := syscall.GetCurrentProcess()
+	if e != nil {
+		return trimtools.ErrStandardUser
+	}
+	var tok syscall.Token
+	if e = syscall.OpenProcessToken(proc, syscall.TOKEN_QUERY, &tok); e != nil {
+		return trimtools.ErrStandardUser
+	}
+	defer tok.Close()
+	var elevated, n uint32
+	if e = syscall.GetTokenInformation(tok, syscall.TokenElevation, (*byte)(unsafe.Pointer(&elevated)), 4, &n); e != nil || n != 4 || elevated != 0 {
+		return trimtools.ErrStandardUser
+	}
+	// CheckTokenMembership distinguishes an API refusal from a confirmed
+	// false member result. No token duplication, impersonation or ACL change.
+	sid, e := syscall.StringToSid("S-1-5-32-544")
+	if e != nil {
+		return trimtools.ErrStandardUser
+	}
+	check := syscall.NewLazyDLL(filepath.Join(sys, "advapi32.dll")).NewProc("CheckTokenMembership")
+	if check.Find() != nil {
+		return trimtools.ErrStandardUser
+	}
+	var member uint32
+	ok, _, _ := check.Call(0, uintptr(unsafe.Pointer(sid)), uintptr(unsafe.Pointer(&member)))
+	runtime.KeepAlive(sid)
+	if ok == 0 || member != 0 {
+		return trimtools.ErrStandardUser
+	}
+	return nil
+}
+
+func openWindowsPilotEnvironment(archive, ff, probe, folder string) (*WindowsTrimEnvironment, error) {
+	if folder != trimFolder && folder != effectsRoomFolder {
+		return nil, bad("unknown application pilot directory")
+	}
+
 	// An x64 executable alone is not proof of a native x64 OS (Windows
 	// also emulates x64 applications on ARM64). Decline non-native or unknown.
 	wow := wK32.NewProc("IsWow64Process2")
@@ -213,9 +268,9 @@ func OpenWindowsTrimEnvironment(archive, ff, probe string) (*WindowsTrimEnvironm
 	}
 	defer syscall.LocalFree(syscall.Handle(sd))
 	share := uint32(syscall.FILE_SHARE_READ | syscall.FILE_SHARE_WRITE)
-	f, x := wOpenRelative(p, trimFolder, wDirUse, share, wOpen, true, 0)
+	f, x := wOpenRelative(p, folder, wDirUse, share, wOpen, true, 0)
 	if errors.Is(x, os.ErrNotExist) {
-		f, x = wOpenRelative(p, trimFolder, wDirUse, share, wCreateNew, true, sd)
+		f, x = wOpenRelative(p, folder, wDirUse, share, wCreateNew, true, sd)
 		e.Fresh = x == nil
 	}
 	if x != nil {
@@ -250,7 +305,7 @@ func OpenWindowsTrimEnvironment(archive, ff, probe string) (*WindowsTrimEnvironm
 	if x != nil || wSize(li) != 0 || wPrivate(lock, user, true) != nil {
 		return nil, bad("unrecognized private pilot lock")
 	}
-	e.Collection = filepath.Join(base, trimFolder)
+	e.Collection = filepath.Join(base, folder)
 	e.System32 = s
 	e.Root, x = OpenWindowsHighStorage(e.Collection)
 	if x != nil {

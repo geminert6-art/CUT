@@ -48,7 +48,7 @@ func newWindowsHighWorkspaceForTests(path string, t mediaTools) (*highWorkspace,
 
 func initWindowsHighCollection(root *timeline2.WindowsHighStorage, path string, t mediaTools, fresh bool, marker string) (*highWorkspace, error) {
 	var err error
-	c := &windowsHighCollection{root: root, path: path, cache: map[string]*windowsHighProject{}, effects: marker == windowsEffectsMarker}
+	c := &windowsHighCollection{root: root, path: path, cache: map[string]*windowsHighProject{}, effects: marker == windowsEffectsMarker || marker == windowsEffectsRoomMarker}
 	accepted := false
 	defer func() {
 		if !accepted {

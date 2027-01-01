@@ -7,3 +7,5 @@ import "github.com/geminert6-art/cut/internal/trimtools"
 func startWindowsTrimPilot([]string) error {
 	return trimtools.ErrWindows
 }
+
+func startWindowsEffectsPilot([]string) error { return trimtools.ErrWindows }

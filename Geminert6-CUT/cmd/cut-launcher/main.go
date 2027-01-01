@@ -158,7 +158,7 @@ func launchHost(ctx context.Context, host string, args []string, open func(strin
 			result := <-lines
 			var got trimReady
 			if result.err == nil && json.Unmarshal(result.line, &got) == nil && got.Scope == scope && got.Problem != "" {
-				return errors.New(trimtools.Message(got.Problem))
+				return errors.New(trimtools.MessageFor(scope, got.Problem))
 			}
 		}
 		if e == nil {
@@ -178,7 +178,7 @@ func launchHost(ctx context.Context, host string, args []string, open func(strin
 			}
 			if got.Problem != "" {
 				stop()
-				return errors.New(trimtools.Message(got.Problem))
+				return errors.New(trimtools.MessageFor(scope, got.Problem))
 			}
 		}
 		address, err := readyURL(result.line)
@@ -204,6 +204,9 @@ func launchHost(ctx context.Context, host string, args []string, open func(strin
 func run() error {
 	if len(os.Args) > 1 && os.Args[1] == "--windows-trim-pilot" {
 		return runWindowsTrimPilot(os.Args[2:])
+	}
+	if len(os.Args) > 1 && os.Args[1] == "--windows-effects-pilot" {
+		return runWindowsEffectsPilot(os.Args[2:])
 	}
 	hostDefault, uiDefault, e := installedPaths()
 	if e != nil {

@@ -107,7 +107,7 @@ func validTrimExportToken(key string) bool {
 }
 func (h *host) trimRequest(w http.ResponseWriter, r *http.Request) {
 	x := h.High
-	if x == nil || !x.trimPilot {
+	if x == nil || !x.pilotLimited() {
 		fail(w, 404, "Trim pilot unavailable")
 		return
 	}
@@ -137,6 +137,24 @@ func (h *host) trimRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != "POST" {
 		fail(w, 404, "Unknown trim operation")
+		return
+	}
+	if x.effectsPilot && path == "/pilot/lut" {
+		for _, name := range []string{"Content-Type", "X-CUT-LUT-Format", "X-CUT-LUT-Bits", "X-CUT-Workspace", "X-CUT-Revision"} {
+			if len(r.Header.Values(name)) != 1 {
+				fail(w, 400, "One exact selected-LUT header required")
+				return
+			}
+		}
+		x.mu.Lock()
+		defer x.mu.Unlock()
+		// Mode-specific LUT capability; no generic host/path fallback.
+		l, ok := x.nativeDirect.(effectsRoomLUTHost)
+		if !ok || x.check() != nil {
+			fail(w, 409, "Protected effects LUT import unavailable")
+			return
+		}
+		l.importLUT(x, w, r)
 		return
 	}
 	if strings.HasPrefix(path, "/pilot/chunk/") {
@@ -207,6 +225,10 @@ func (h *host) trimRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	if x.active == nil {
 		fail(w, 409, "Open a trim project first")
+		return
+	}
+	if x.effectsPilot {
+		x.effectsSaveRenderLocked(w, r, path, o)
 		return
 	}
 	s, e := x.trimStateLocked()

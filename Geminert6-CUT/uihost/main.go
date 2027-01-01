@@ -86,6 +86,9 @@ func startup() error {
 	if len(os.Args) > 1 && os.Args[1] == "--windows-trim-pilot" {
 		return startWindowsTrimPilot(os.Args[2:])
 	}
+	if len(os.Args) > 1 && os.Args[1] == "--windows-effects-pilot" {
+		return startWindowsEffectsPilot(os.Args[2:])
+	}
 	workspace := flag.String("workspace", "", "new/existing CUT app-private project collection")
 	ui := flag.String("ui-dir", "ui", "explicit installed local UI source directory")
 	fixtureDir := flag.String("fixture-dir", "", "optional exact demo A.mov/B.mov/C.mov (fresh workspace only)")
@@ -172,8 +175,17 @@ func startup() error {
 }
 func main() {
 	if e := startup(); e != nil {
-		if len(os.Args) > 1 && os.Args[1] == "--windows-trim-pilot" {
-			_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"scope": trimtools.Scope, "problem": trimtools.Problem(e)})
+		if len(os.Args) > 1 {
+			scope := ""
+			switch os.Args[1] {
+			case "--windows-trim-pilot":
+				scope = trimtools.Scope
+			case "--windows-effects-pilot":
+				scope = trimtools.EffectsScope
+			}
+			if scope != "" {
+				_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"scope": scope, "problem": trimtools.Problem(e)})
+			}
 		}
 		fmt.Fprintln(os.Stderr, e)
 		os.Exit(1)

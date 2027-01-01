@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,"><title>CUT • Effects Room</title>
+<link rel="stylesheet" href="/trim.css"><script defer src="/trim.js"></script>
+</head>
+<body>
+<header><div class="brand">CUT<span class="slash"> / </span><span class="room">Effects Room</span></div><div class="head-actions"><span class="pill">LOCAL EXPERIMENTAL</span><button id="quit" disabled>Quit</button></div></header>
+<main>
+<div class="hero"><div><p class="eyebrow">01 / PRECISE IMAGE CONTROL</p><h1>Shape the scene<span>.</span></h1><p class="lede">A small, protected room for color, crop and movement. Edit an exact short silent clip, then export a verified copy.</p></div><div class="profile"><span class="indicator"></span><strong>720p / 30 fps</strong><small>SDR · H.264 · 1D LUT</small><small>Not a full native editor</small></div></div>
+
+<div class="work">
+<div class="left-column">
+<section class="panel"><h2><span>01</span> Project</h2><div class="pair"><label>New project name<input id="name" maxlength="60" value="Untitled effects"></label><button id="create" disabled>Create</button></div>
+<div class="pair"><label>Saved projects<select id="projects"></select></label><button id="open" disabled>Open</button></div><p class="meta" id="current">No project open.</p></section>
+<section class="panel"><h2><span>02</span> Original &amp; look</h2>
+<label class="file-label" id="choose">Choose one silent MP4<input type="file" id="file" accept=".mp4,video/mp4" disabled></label><p class="meta" id="source">No source selected.</p>
+<p class="micro">Up to 4 MiB / 120 frames. The source is never changed.</p>
+<div class="divider"></div>
+<label class="file-label" id="choose-lut">Choose one .cube LUT<input id="lut" type="file" accept=".cube,text/plain" disabled></label><p class="meta" id="lut-state">No lookup table selected.</p>
+<p class="micro">1D .cube only, up to 64 KiB. One immutable LUT per project; for another LUT, make a new project.</p></section>
+<section class="panel range-panel"><h2><span>03</span> Frame range</h2><div class="ruler"><i id="selection" hidden></i><span>0</span><span id="frame-max">—</span></div><div class="grid-two"><label>In (included)<input id="first" type="number" min="0" step="1" disabled></label><label>End (excluded)<input id="last" type="number" min="1" step="1" disabled></label></div><output id="duration">Choose a valid range.</output></section>
+</div>
+<section class="panel controls">
+<div class="panel-head"><h2><span>04</span> Effects</h2><span class="state-badge" id="saved-state">Not saved</span></div>
+<div class="look-block"><div><h3>Color grade</h3><p class="micro">Blend the selected lookup table with the original.</p></div><label class="amount">Intensity (%)<input id="intensity" type="number" min="0.1" max="100" step="0.1" value="100" disabled></label></div>
+<input id="intensity-slider" type="range" min="0.1" max="100" step="0.1" value="100" aria-label="LUT intensity slider" disabled>
+<div class="divider"></div>
+<div class="geometry-header"><div><h3>Crop</h3><p class="micro">Percent removed from each side; opposite margins must total less than 100%.</p></div><button class="quiet" id="reset-crop" disabled>Reset</button></div>
+<div class="grid-four"><label>Left %<input id="left" type="number" min="0" max="99.9" step="0.1" value="0" disabled></label><label>Right %<input id="right" type="number" min="0" max="99.9" step="0.1" value="0" disabled></label><label>Top %<input id="top" type="number" min="0" max="99.9" step="0.1" value="0" disabled></label><label>Bottom %<input id="bottom" type="number" min="0" max="99.9" step="0.1" value="0" disabled></label></div>
+<div class="divider"></div>
+<div class="geometry-header"><div><h3>Position keys</h3><p class="micro">Linear motion between the first and last displayed frame. Offsets are percentages of the canvas.</p></div><button class="quiet" id="reset-motion" disabled>Reset</button></div>
+<div class="motion-grid"><span>First frame</span><label>X %<input id="x0" type="number" min="-100" max="100" step="0.1" value="0" disabled></label><label>Y %<input id="y0" type="number" min="-100" max="100" step="0.1" value="0" disabled></label><span>Last frame</span><label>X %<input id="x1" type="number" min="-100" max="100" step="0.1" value="0" disabled></label><label>Y %<input id="y1" type="number" min="-100" max="100" step="0.1" value="0" disabled></label></div>
+<div class="guide"><div class="guide-frame" aria-hidden="true"><i id="guide-a"></i><i id="guide-b"></i></div><div class="guide-key"><span class="first-key">Start</span><span class="last-key">End</span><span>Position schematic — not video preview</span></div></div>
+<p id="look-warning" class="warning" role="status"></p>
+</section>
+</div>
+<section class="actionbar"><div><strong id="summary">Open a verified project.</strong><p id="status" role="status" aria-live="polite">Opening your private Effects Room…</p></div><div class="buttons"><button id="save" disabled>Save effects</button><button id="render" class="primary" disabled>Export saved effects</button><button id="cancel" disabled>Cancel job</button><button id="download" class="primary" hidden disabled>Save verified MP4</button></div></section>
+<footer>Silent short video only. No 3D LUT, audio, captions, playback, hardware encoding, 4K or full editor in this pilot.</footer>
+</main>
+</body></html>

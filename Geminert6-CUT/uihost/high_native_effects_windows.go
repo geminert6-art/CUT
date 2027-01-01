@@ -16,6 +16,7 @@ import (
 )
 
 const windowsEffectsMarker = "CUT.INTERNAL.WINDOWS.EFFECTS.1"
+const windowsEffectsRoomMarker = "CUT private Windows Effects Room v1\n"
 const windowsEffectsLeaf = "receipt.json" // protected project root; not an asset receipt
 const windowsEffectsMetadataMax int64 = 128 << 10
 
@@ -279,4 +280,26 @@ func (x *windowsEffectsHost) start(h *highWorkspace, w http.ResponseWriter, req 
 		return
 	}
 	x.startPrepared(h, w, req, d, c, p, m, l)
+}
+
+// Return only the detached current selected bytes/receipt from the protected
+// slot. No path or caller-provided digest is an input for room selection.
+func (x *windowsEffectsHost) selectedEffectsLUT(h *highWorkspace) (*timeline2.LUTEdit, []byte, error) {
+	if h == nil || h.active == nil {
+		return nil, nil, errors.New("no current effects project")
+	}
+	p, ok := h.active.native.(*windowsHighProject)
+	if !ok || !p.effects {
+		return nil, nil, errors.New("not an effects collection")
+	}
+	l, e := p.readEffectsSelection(nil)
+	if errors.Is(e, os.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if e != nil {
+		return nil, nil, e
+	}
+	defer l.close()
+	ref := l.ref
+	return &ref, bytes.Clone(l.cube), nil
 }
