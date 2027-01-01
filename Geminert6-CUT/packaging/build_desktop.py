@@ -30,6 +30,7 @@ EMBED_HOUSE={f'uihost/{room}/{name}' for room,names in {
     'trimassets':('index.html','trim.js','trim.css'),
     'effectsassets':('index.html','trim.js','trim.css'),
     'linkedassets':('index.html','trim.js','trim.css'),
+    'styledassets':('index.html','trim.js','trim.css'),
     'stoppedlab':('index.html','lab.js','lab.css'),
 }.items() for name in names}
 FONT_DIR='captions/raster/assets/'

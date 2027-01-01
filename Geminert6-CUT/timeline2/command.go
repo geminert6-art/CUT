@@ -37,7 +37,7 @@ type Command struct {
 	StrengthPermille int              `json:"strengthPermille,omitempty"`
 }
 
-var commandFields = map[string]string{"paired-pilot-trim-v1": "pairedTrim", "pilot-trim-v1": "trackId clipId start end", "pilot-effects-v1": "trackId clipId start end video", "set-duration": "duration", "set-output": "output", "add-source": "source", "add-track": "trackId kind name", "track-enabled": "trackId enabled", "track-locked": "trackId locked", "rename-track": "trackId name", "insert-clip": "trackId clip", "remove-clip": "clipId", "move-clip": "clipId trackId at", "trim-clip": "clipId start end", "set-speed": "clipId speed", "set-speed-ramp": "clipId ramp", "clear-speed-ramp": "clipId", "set-speed-ramp-preset": "clipId preset strengthPermille", "set-video": "clipId video", "set-motion": "clipId motion", "set-transition": "transition", "remove-transition": "transitionId", "clear-motion": "clipId", "set-motion-preset": "clipId preset spanFrames strengthPermille", "set-audio": "clipId audio", "clip-enabled": "clipId enabled", "split-clip": "clipId newId at"}
+var commandFields = map[string]string{"paired-styled-trim-v1": "pairedTrim video", "paired-pilot-trim-v1": "pairedTrim", "pilot-trim-v1": "trackId clipId start end", "pilot-effects-v1": "trackId clipId start end video", "set-duration": "duration", "set-output": "output", "add-source": "source", "add-track": "trackId kind name", "track-enabled": "trackId enabled", "track-locked": "trackId locked", "rename-track": "trackId name", "insert-clip": "trackId clip", "remove-clip": "clipId", "move-clip": "clipId trackId at", "trim-clip": "clipId start end", "set-speed": "clipId speed", "set-speed-ramp": "clipId ramp", "clear-speed-ramp": "clipId", "set-speed-ramp-preset": "clipId preset strengthPermille", "set-video": "clipId video", "set-motion": "clipId motion", "set-transition": "transition", "remove-transition": "transitionId", "clear-motion": "clipId", "set-motion-preset": "clipId preset spanFrames strengthPermille", "set-audio": "clipId audio", "clip-enabled": "clipId enabled", "split-clip": "clipId newId at"}
 
 func (c Command) Bytes() ([]byte, error) {
 	raw, e := json.Marshal(c)
@@ -183,6 +183,8 @@ func (c Command) edit() (Edit, error) {
 		return RemoveClip(c.ClipID), nil
 	case "move-clip":
 		return MoveClip(c.ClipID, c.TrackID, *c.At), nil
+	case "paired-styled-trim-v1":
+		return SetStyledLinkedTrim(*c.PairedTrim, *c.Video), nil
 	case "paired-pilot-trim-v1":
 		return SetPairedPilotTrim(*c.PairedTrim), nil
 	case "pilot-trim-v1":

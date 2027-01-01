@@ -82,11 +82,15 @@ func windowsDirectSource(h *highWorkspace, d timeline2.Document, cap highCaption
 // Shared immutable original receipt admission, not a grant to render any
 // particular edit. Each caller separately proves its exact editorial profile.
 func windowsProtectedOriginal(h *highWorkspace, d timeline2.Document, cap highCaptionSummary) (*windowsHighProject, []timeline2.HighAssetFile, error) {
-	if h == nil || h.active == nil || len(d.Sources) != 1 || cap.Cues != 0 || cap.WorkspaceID != h.active.Meta.ID || !assetID.MatchString(cap.RevisionID) || !assetID.MatchString(cap.CaptionRevisionID) || !hexDigest.MatchString(cap.TrackSHA256) || !filepath.IsAbs(h.tools.FFmpeg) || !filepath.IsAbs(h.tools.FFprobe) {
+	return windowsProtectedOriginalScope(h, d, cap, false)
+}
+
+func windowsProtectedOriginalScope(h *highWorkspace, d timeline2.Document, cap highCaptionSummary, styled bool) (*windowsHighProject, []timeline2.HighAssetFile, error) {
+	if h == nil || h.active == nil || len(d.Sources) != 1 || (!styled && cap.Cues != 0) || (styled && (!h.styledLinkedPilot || cap.Cues < 0 || cap.Cues > 1)) || cap.WorkspaceID != h.active.Meta.ID || !assetID.MatchString(cap.RevisionID) || !assetID.MatchString(cap.CaptionRevisionID) || !hexDigest.MatchString(cap.TrackSHA256) || !filepath.IsAbs(h.tools.FFmpeg) || !filepath.IsAbs(h.tools.FFprobe) {
 		return nil, nil, errors.New("current exact original workspace required")
 	}
 	p, ok := h.active.native.(*windowsHighProject)
-	if !ok || p.Check() != nil {
+	if !ok || p.Check() != nil || (styled && (!p.effects || !p.paired)) {
 		return nil, nil, errors.New("protected native project required")
 	}
 	src := d.Sources[0]
@@ -424,11 +428,15 @@ func (x *windowsDirectHost) current(h *highWorkspace) *highExportView {
 	return &v
 }
 func (x *windowsDirectHost) serve(h *highWorkspace, w http.ResponseWriter, r *http.Request) {
+	x.serveCurrent(h, w, r, x.current)
+}
+
+func (x *windowsDirectHost) serveCurrent(h *highWorkspace, w http.ResponseWriter, r *http.Request, current func(*highWorkspace) *highExportView) {
 	key := strings.TrimPrefix(r.URL.Path, "/high/exports/")
 	h.mu.Lock()
 	// The native backend has no inline review or stale-revision attachment
 	// fallback. The generated token pins the current complete saved scope.
-	if (r.Method != "GET" && r.Method != "HEAD") || r.URL.RawQuery != "" || (x.paired && r.URL.RawPath != "") || len(key) != 43 || x.last == nil || !equal(key, x.last.token) || x.current(h) == nil {
+	if (r.Method != "GET" && r.Method != "HEAD") || r.URL.RawQuery != "" || (x.paired && r.URL.RawPath != "") || len(key) != 43 || x.last == nil || !equal(key, x.last.token) || current(h) == nil {
 		h.mu.Unlock()
 		fail(w, 404, "Current protected export unavailable")
 		return
@@ -462,9 +470,15 @@ func (x *windowsDirectHost) serve(h *highWorkspace, w http.ResponseWriter, r *ht
 	w.Header().Set("X-CUT-Caption-Revision", t.view.CaptionRevisionID)
 	w.Header().Set("X-CUT-Caption-SHA256", t.view.CaptionTrackSHA256)
 	w.Header().Set("X-CUT-Output-SHA256", t.media.SHA256)
-	if x.paired && h.linkedPilot {
+	if x.paired && (h.linkedPilot || h.styledLinkedPilot) {
 		w.Header().Set("X-CUT-Audio-Present", strconv.FormatBool(t.view.Audio))
 		w.Header().Set("X-CUT-Presented-Samples", strconv.FormatInt(t.view.PresentedSamples, 10))
+	}
+	if h.styledLinkedPilot && t.lut != nil && t.view.Styled != nil {
+		w.Header().Set("X-CUT-LUT-Source-SHA256", t.lut.SourceSHA256)
+		w.Header().Set("X-CUT-LUT-Transform-SHA256", t.lut.TransformSHA256)
+		w.Header().Set("X-CUT-LUT-Intensity", strconv.Itoa(t.lut.IntensityPermille))
+		w.Header().Set("X-CUT-Caption-Visible-Frames", strconv.FormatInt(t.view.Styled.VisibleFrames, 10))
 	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(2 * time.Minute))
 	http.ServeContent(w, r, "cut-verified.mp4", time.Time{}, f)

@@ -34,6 +34,18 @@ func Message(code string) string {
 // Preserve the old trim wording and add truthful room-specific actionable
 // startup errors without reflecting local paths or confidential tool data.
 func MessageFor(scope, code string) string {
+	if scope == StyledLinkedScope {
+		switch code {
+		case "standard-user":
+			return "Open Styled Linked Room as a non-elevated standard Windows user. Do not change account security."
+		case "media":
+			return "Choose the original verified Gyan 7.1.1 archive and matching local ffmpeg.exe/ffprobe.exe."
+		case "platform":
+			return "Styled Linked Room requires native Windows x64. Ordinary CUT is unchanged."
+		default:
+			return "Could not open the separate private Styled Linked Room. Quit another room first; private fixed NTFS LocalAppData required."
+		}
+	}
 	if scope == LinkedScope {
 		switch code {
 		case "standard-user":

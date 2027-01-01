@@ -68,6 +68,7 @@ class ProvenanceTests(unittest.TestCase):
                 "trimassets": ("index.html", "trim.css", "trim.js"),
                 "effectsassets": ("index.html", "trim.css", "trim.js"),
                 "linkedassets": ("index.html", "trim.css", "trim.js"),
+                "styledassets": ("index.html", "trim.css", "trim.js"),
                 "stoppedlab": ("index.html", "lab.css", "lab.js"),
             }.items():
                 d = ui / room
@@ -80,11 +81,12 @@ class ProvenanceTests(unittest.TestCase):
                                         ("trimassets", ("index.html", "trim.css", "trim.js")),
                                         ("effectsassets", ("index.html", "trim.css", "trim.js")),
                                         ("linkedassets", ("index.html", "trim.css", "trim.js")),
+                                        ("styledassets", ("index.html", "trim.css", "trim.js")),
                                         ("stoppedlab", ("index.html", "lab.css", "lab.js")),
                                     ) for name in names)
             path.write_text("package uihost\n" + declaration)
             e = b.source_embedding(root, "CUT")
-            self.assertEqual(len(e), 12)
+            self.assertEqual(len(e), 15)
             self.assertEqual(set(e), b.EMBED_HOUSE)
             before = {key:b.sha(p) for key,p in e.items()}
             with mock.patch.multiple(b,ROOT=root,SUITE=suite):

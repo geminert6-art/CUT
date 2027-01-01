@@ -36,24 +36,25 @@ type highProject struct {
 	native           nativeHighProject
 }
 type highWorkspace struct {
-	mu             sync.Mutex
-	root           string
-	identity       os.FileInfo
-	native         nativeHighCollection
-	linkedPilot    bool                 // explicit separate private audio-preserving Linked Edit Room
-	effectsPilot   bool                 // separate private 720p30 Effects Room
-	trimPilot      bool                 // shipping candidate; set only by the separate opt-in Windows x64 constructor
-	nativeDirect   nativeHighDirectHost // internal qualification or isolated Windows x64 trim app
-	active         *highProject
-	closing        bool
-	previewCancel  context.CancelFunc
-	tools          mediaTools
-	importJob      *highImport
-	importRequests map[string]*highImport
-	renderJob      *highRender
-	renderRequests map[string]*highRender
-	exported       *highExport
-	wg             sync.WaitGroup
+	mu                sync.Mutex
+	root              string
+	identity          os.FileInfo
+	native            nativeHighCollection
+	styledLinkedPilot bool                 // separately marked styled linked room only
+	linkedPilot       bool                 // explicit separate private audio-preserving Linked Edit Room
+	effectsPilot      bool                 // separate private 720p30 Effects Room
+	trimPilot         bool                 // shipping candidate; set only by the separate opt-in Windows x64 constructor
+	nativeDirect      nativeHighDirectHost // internal qualification or isolated Windows x64 trim app
+	active            *highProject
+	closing           bool
+	previewCancel     context.CancelFunc
+	tools             mediaTools
+	importJob         *highImport
+	importRequests    map[string]*highImport
+	renderJob         *highRender
+	renderRequests    map[string]*highRender
+	exported          *highExport
+	wg                sync.WaitGroup
 }
 type highState struct {
 	RenderProfile       string              `json:"renderProfile,omitempty"`
@@ -291,9 +292,10 @@ func (h *highWorkspace) activate(p *highProject) {
 	old := h.active
 	// A pilot download ticket is valid only within its uninterrupted open
 	// project scope. Switching away retires its read pins, not saved media.
+	// Styled Linked Room also retires tickets on an explicit same-ID reopen.
 	_, effectHost := h.nativeDirect.(nativeHighLUTHost)
 	_, pairedHost := h.nativeDirect.(nativeHighPairedHost)
-	if (h.trimPilot || h.effectsPilot || effectHost || pairedHost) && h.nativeDirect != nil && old != nil && old.Meta.ID != p.Meta.ID {
+	if (h.trimPilot || h.effectsPilot || h.styledLinkedPilot || effectHost || pairedHost) && h.nativeDirect != nil && old != nil && (old.Meta.ID != p.Meta.ID || h.styledLinkedPilot) {
 		h.nativeDirect.close()
 	}
 	h.active = p
@@ -466,6 +468,10 @@ func highReadObjectBounded(w http.ResponseWriter, r *http.Request, limit int64) 
 	return object(b)
 }
 func (h *highWorkspace) respond(w http.ResponseWriter) {
+	if h.styledLinkedPilot {
+		h.styledLinkedRespond(w)
+		return
+	}
 	if h.linkedPilot {
 		h.linkedRespond(w)
 		return
@@ -797,7 +803,7 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		c, e := timeline2.ParseCommand(o["command"])
-		if e != nil || c.Op == "pilot-trim-v1" || c.Op == "pilot-effects-v1" || c.Op == "paired-pilot-trim-v1" || c.Op == "add-source" {
+		if e != nil || c.Op == "pilot-trim-v1" || c.Op == "pilot-effects-v1" || c.Op == "paired-pilot-trim-v1" || c.Op == "paired-styled-trim-v1" || c.Op == "add-source" {
 			fail(w, 400, "Unsupported command; source receipts require verified import")
 			return
 		}

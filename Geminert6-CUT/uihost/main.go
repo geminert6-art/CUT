@@ -92,6 +92,9 @@ func startup() error {
 	if len(os.Args) > 1 && os.Args[1] == "--windows-linked-pilot" {
 		return startWindowsLinkedPilot(os.Args[2:])
 	}
+	if len(os.Args) > 1 && os.Args[1] == "--windows-styled-linked-pilot" {
+		return startWindowsStyledLinkedPilot(os.Args[2:])
+	}
 	workspace := flag.String("workspace", "", "new/existing CUT app-private project collection")
 	ui := flag.String("ui-dir", "ui", "explicit installed local UI source directory")
 	fixtureDir := flag.String("fixture-dir", "", "optional exact demo A.mov/B.mov/C.mov (fresh workspace only)")
@@ -187,6 +190,8 @@ func main() {
 				scope = trimtools.EffectsScope
 			case "--windows-linked-pilot":
 				scope = trimtools.LinkedScope
+			case "--windows-styled-linked-pilot":
+				scope = trimtools.StyledLinkedScope
 			}
 			if scope != "" {
 				_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"scope": scope, "problem": trimtools.Problem(e)})

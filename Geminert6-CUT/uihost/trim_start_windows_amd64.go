@@ -20,6 +20,9 @@ import (
 func startWindowsTrimPilot(args []string) error    { return startWindowsPrivatePilot(args, "trim") }
 func startWindowsEffectsPilot(args []string) error { return startWindowsPrivatePilot(args, "effects") }
 func startWindowsLinkedPilot(args []string) error  { return startWindowsPrivatePilot(args, "linked") }
+func startWindowsStyledLinkedPilot(args []string) error {
+	return startWindowsPrivatePilot(args, "styled-linked")
+}
 func startWindowsPrivatePilot(args []string, mode string) error {
 	archive, ff, fp, e := trimtools.Arguments(args)
 	if e != nil {
@@ -37,6 +40,10 @@ func startWindowsPrivatePilot(args []string, mode string) error {
 		openEnvironment = timeline2.OpenWindowsLinkedEnvironment
 		marker = windowsLinkedRoomMarker
 		scope = trimtools.LinkedScope
+	case "styled-linked":
+		openEnvironment = timeline2.OpenWindowsStyledLinkedEnvironment
+		marker = windowsStyledLinkedRoomMarker
+		scope = trimtools.StyledLinkedScope
 	default:
 		return errors.New("unknown private pilot")
 	}
@@ -70,6 +77,7 @@ func startWindowsPrivatePilot(args []string, mode string) error {
 	x.trimPilot = mode == "trim"
 	x.effectsPilot = mode == "effects"
 	x.linkedPilot = mode == "linked"
+	x.styledLinkedPilot = mode == "styled-linked"
 	defer x.close()
 	ui := trimStatic
 	switch mode {
@@ -79,6 +87,9 @@ func startWindowsPrivatePilot(args []string, mode string) error {
 	case "linked":
 		x.nativeDirect = &windowsPairedHost{windowsDirectHost: &windowsDirectHost{paired: true}}
 		ui = linkedRoomStatic
+	case "styled-linked":
+		x.nativeDirect = newWindowsStyledLinkedHost()
+		ui = styledLinkedStatic
 	}
 	static, e := ui()
 	if e != nil {

@@ -4,7 +4,7 @@ from aggregate import boot_evidence,is_sha,safe_json,source_evidence,status_rows
 from aggregate_paired_editor import CI_PHASES,exact_phase_evidence
 TESTS=pathlib.Path(__file__).resolve().parents[3]/"platform/android/pilot/tests"
 sys.path.insert(0,str(TESTS))
-from files_guest_summary import STAGES
+from files_guest_summary import STAGES,sanitize_diagnostic
 from seed_owned_documents import STAGES as SEED_STAGES
 from registration_summary import qualified as registration_qualified,sanitized as registration_sanitized
 # These names identify only fixed synthetic documents, never published as paths.
@@ -24,7 +24,7 @@ def refs(v):
       "color":"bt709-limited-8bit","fps":30,"height":720,"progressive":True,"sampleRate":48000,"sha256":d[DOCS[0]],"videoFrames":96,"width":1280},
       "referenceCount":4,"framesPerReference":40,"componentsPerReference":3840,"stereoPairs":64000})
 def qualified_guest(g):
-    return exact(g,{"passed":True,"observedStages":list(STAGES),"actualDocumentsUi":True,"firstFailedStage":None})
+    return exact(g,{"passed":True,"observedStages":list(STAGES),"actualDocumentsUi":True,"firstFailedStage":None,"failureDiagnostic":None})
 def output_proof(v):
     rows=v.get("outputs")
     if not isinstance(rows,dict) or set(rows)!=set(OUTPUTS):return False
@@ -64,6 +64,7 @@ def aggregate(w,rc,lock):
           and src["sourceBytesAndModesUnchanged"] and tools["actualPinsVerified"] and boot["passed"])
     gstage=guest.get("observedStages");gstage=gstage if isinstance(gstage,list) and gstage==list(STAGES[:len(gstage)]) else []
     fail=guest.get("firstFailedStage");fail=fail if fail in STAGES else None
+    diagnostic=sanitize_diagnostic(guest.get("failureDiagnostic"),fail) if not ok else None
     safe_rows=[]
     if outputs:
         for k in OUTPUTS:
@@ -74,7 +75,7 @@ def aggregate(w,rc,lock):
       "phases":status_rows(w/"results.tsv"),"hostDiagnostics":safe_trace(w/"qualification/steps.tsv"),"completeOrderedHostTrace":hosts,"completeOrderedCiStages":phases,
       "seedDiagnostics":safe_trace(w/"qualification/seed-steps.tsv",SEED_STAGES),"completeOwnedSeedTrace":seed,
       "registrationDiagnostics":registration_sanitized(registration),"exactInstrumentationRegistrationVerified":registered,
-      "qualification":{"passed":ok,"actualSystemFilesColorPilotQualified":ok,"observedStages":gstage,"firstFailedStage":fail,"independentColorAudioReadbacks":safe_rows,
+      "qualification":{"passed":ok,"actualSystemFilesColorPilotQualified":ok,"observedStages":gstage,"firstFailedStage":fail,"failureDiagnostic":diagnostic,"independentColorAudioReadbacks":safe_rows,
         "sourceDocumentsUnchanged":outputs,"installedAndPostApkDigestsVerified":bool(match),"physicalDeviceQualified":False,"hardwareQualified":False,"ordinaryReleaseQualified":False,"uhdQualified":False}}
 def main():
     p=argparse.ArgumentParser();p.add_argument("--work",type=pathlib.Path,required=True);p.add_argument("--exit-code",type=int,required=True)

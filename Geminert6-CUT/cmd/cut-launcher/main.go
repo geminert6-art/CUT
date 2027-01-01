@@ -211,6 +211,9 @@ func run() error {
 	if len(os.Args) > 1 && os.Args[1] == "--windows-linked-pilot" {
 		return runWindowsLinkedPilot(os.Args[2:])
 	}
+	if len(os.Args) > 1 && os.Args[1] == "--windows-styled-linked-pilot" {
+		return runWindowsStyledLinkedPilot(os.Args[2:])
+	}
 	hostDefault, uiDefault, e := installedPaths()
 	if e != nil {
 		return e

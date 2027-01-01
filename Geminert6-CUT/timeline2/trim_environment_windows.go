@@ -163,6 +163,7 @@ func trimCheckMedia(e *WindowsTrimEnvironment, archive, ff, probe string) error 
 const trimFolder = "Geminert6-CUT-Windows-Trim-Pilot-v1"
 const effectsRoomFolder = "Geminert6-CUT-Windows-Effects-Room-v1"
 const linkedRoomFolder = "Geminert6-CUT-Windows-Linked-Edit-Room-v1"
+const styledLinkedRoomFolder = "Geminert6-CUT-Windows-Styled-Linked-Room-v1"
 
 func OpenWindowsTrimEnvironment(archive, ff, probe string) (*WindowsTrimEnvironment, error) {
 	return openWindowsPilotEnvironment(archive, ff, probe, trimFolder)
@@ -185,6 +186,12 @@ func OpenWindowsLinkedEnvironment(archive, ff, probe string) (*WindowsTrimEnviro
 		return nil, err
 	}
 	return openWindowsPilotEnvironment(archive, ff, probe, linkedRoomFolder)
+}
+func OpenWindowsStyledLinkedEnvironment(archive, ff, probe string) (*WindowsTrimEnvironment, error) {
+	if e := standardEffectsToken(); e != nil {
+		return nil, e
+	}
+	return openWindowsPilotEnvironment(archive, ff, probe, styledLinkedRoomFolder)
 }
 func standardEffectsToken() error {
 	sys, _, e := winTrimFolders()
@@ -224,7 +231,7 @@ func standardEffectsToken() error {
 }
 
 func openWindowsPilotEnvironment(archive, ff, probe, folder string) (*WindowsTrimEnvironment, error) {
-	if folder != trimFolder && folder != effectsRoomFolder && folder != linkedRoomFolder {
+	if folder != trimFolder && folder != effectsRoomFolder && folder != linkedRoomFolder && folder != styledLinkedRoomFolder {
 		return nil, bad("unknown application pilot directory")
 	}
 

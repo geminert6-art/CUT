@@ -5,7 +5,7 @@ from unittest.mock import patch
 CUT=Path(__file__).resolve().parents[2];ROOT=CUT.parent
 TESTS=CUT/"platform/android/pilot/tests";CI=CUT/"qa/android/ci"
 sys.path[:0]=[str(CI),str(TESTS)]
-from files_guest_summary import parse,STAGES,PREFIX
+from files_guest_summary import parse,STAGES,PREFIX,STEPS,REASONS,STATUSES,WINDOWS,sanitize_diagnostic
 from aggregate_files_pilot import HOST,OUTPUTS,DOCS,signing,refs,output_proof,qualified_guest,safe_trace,RUNNER,CI_PHASES,aggregate
 from cleanup_owned import finish_summary
 from seed_owned_documents import STAGES as SEED_STAGES, seed, Trace, SeedFailure, PRIMARY, DOWNLOAD, DIR, DOCS as SEED_DOCS
@@ -113,6 +113,25 @@ class FilesPilotTest(unittest.TestCase):
         self.assertFalse(parse(text,1)["passed"])
         bad=rows[:3]+[PREFIX+"stage="+STAGES[2]+" result=failed",PREFIX+"overall=failed","INSTRUMENTATION_CODE: 0"]
         parsed=parse("\n".join(bad),0);self.assertFalse(parsed["passed"]);self.assertEqual(parsed["firstFailedStage"],STAGES[2])
+        self.assertIsNone(parsed["failureDiagnostic"])
+        detail=PREFIX+"failure stage="+STAGES[2]+" step=source-import-status reason=timeout status=provider-unverified window=target"
+        good_failure=bad[:-2]+[detail]+bad[-2:]
+        evidence=parse("\n".join(good_failure),0)
+        self.assertFalse(evidence["passed"]);self.assertEqual(evidence["failureDiagnostic"],{"stage":STAGES[2],"step":"source-import-status","reason":"timeout","status":"provider-unverified","window":"target"})
+        for alternate in (detail.replace(STAGES[2],STAGES[3]),detail.replace("timeout","secret-payload"),detail+" raw=uri",detail.replace("window=target","window=other.app")):
+            result=parse("\n".join(bad[:-2]+[alternate]+bad[-2:]),0);self.assertFalse(result["passed"]);self.assertIsNone(result["failureDiagnostic"])
+        self.assertIsNone(parse("\n".join(bad[:-2]+[detail,detail]+bad[-2:]),0)["failureDiagnostic"])
+    def test_diagnostic_vocab_matches_fixed_guest_source(self):
+        import re
+        src=(TESTS/"FilesQualification.java").read_text()
+        steps=set(re.findall(r'\bstep="([a-z0-9-]+)"',src))
+        self.assertEqual(steps,set(STEPS))
+        reasons=set(re.findall(r'new ProbeFailure\("([a-z0-9-]+)"\)',src))|set(re.findall(r'reason\[0\]="([a-z0-9-]+)"',src))|{"button-unavailable","unexpected-exception"}
+        self.assertEqual(reasons,set(REASONS))
+        body=src[src.index("private static String statusCategory"):src.index("private String safeStatus")]
+        self.assertEqual(set(re.findall(r'return "([a-z0-9-]+)"',body)),set(STATUSES))
+        self.assertEqual(set(WINDOWS),{"unavailable","none","documentsui","target","other"})
+        self.assertIsNone(sanitize_diagnostic({"stage":STAGES[2],"step":"picker-file","reason":"timeout","status":"secret","window":"documentsui"},STAGES[2]))
     def test_manifest_and_no_result_injection(self):
         m=ET.parse(TESTS/"AndroidManifest.xml").getroot();a="{http://schemas.android.com/apk/res/android}"
         self.assertEqual(m.attrib["package"],"org.geminert6.cut.colorpilot.qualification")
@@ -151,7 +170,7 @@ class FilesPilotTest(unittest.TestCase):
         docs={n:str(i+1)*64 for i,n in enumerate(DOCS)}
         fixture={"passed":True,"documents":docs,"sourceProfile":{"actualDecodedProfileVerified":True,"audioChannels":2,"audioSamples":153600,"color":"bt709-limited-8bit","fps":30,"height":720,"progressive":True,"sampleRate":48000,"sha256":docs[DOCS[0]],"videoFrames":96,"width":1280},"referenceCount":4,"framesPerReference":40,"componentsPerReference":3840,"stereoPairs":64000}
         self.assertTrue(refs(fixture));self.assertFalse(refs({**fixture,"referenceCount":3}));self.assertFalse(refs({**fixture,"stereoPairs":True}))
-        q={"passed":True,"observedStages":list(STAGES),"actualDocumentsUi":True,"firstFailedStage":None}
+        q={"passed":True,"observedStages":list(STAGES),"actualDocumentsUi":True,"firstFailedStage":None,"failureDiagnostic":None}
         out={"passed":True,"sourceDocumentsUnchanged":True,"outputs":{n:{"sha256":str(i+5)*64,"frames":40,"components":3840,"stereoPairs":64000,"channels":2,"exactClock":True,"wrongStrengthAndOrdinalRejected":True,"kind":kind,"strength":strength} for i,(n,(kind,strength)) in enumerate(OUTPUTS.items())}}
         ident={"androidApi":34,"mode":"color-pilot-files","appSha256":sig["appSha256"],"testSha256":sig["testSha256"],"installedAndPostApkDigestsVerified":True}
         with tempfile.TemporaryDirectory() as d:
@@ -169,7 +188,12 @@ class FilesPilotTest(unittest.TestCase):
                 rejected=aggregate(w,0,None);self.assertFalse(rejected["passed"]);self.assertEqual(rejected["registrationDiagnostics"]["failureCategory"],"wrong-class")
                 registration.unlink();self.assertFalse(aggregate(w,0,None)["passed"]);registration.write_text(json.dumps(parse_registration(FULL.encode(),0)))
                 seed.write_text(SEED_STAGES[0]+"\tstarted\n"+SEED_STAGES[0]+"\tfailed\n");blocked=aggregate(w,0,None);self.assertFalse(blocked["passed"]);self.assertEqual(blocked["seedDiagnostics"][SEED_STAGES[0]],"failed");seed.write_text(seed_good)
-                p=w/"qualification/qualification.json";p.write_text(json.dumps({**q,"actualDocumentsUi":False}));self.assertFalse(aggregate(w,0,None)["passed"]);p.write_text(json.dumps(q))
+                p=w/"qualification/qualification.json";p.write_text(json.dumps({**q,"actualDocumentsUi":False}));self.assertFalse(aggregate(w,0,None)["passed"])
+                detail={"stage":"wrong-kind-refused","step":"picker-root","reason":"ambiguous-widget","status":"source-imported","window":"documentsui"}
+                p.write_text(json.dumps({"passed":False,"observedStages":list(STAGES[:3]),"actualDocumentsUi":False,"firstFailedStage":"wrong-kind-refused","failureDiagnostic":detail}))
+                rejected=aggregate(w,0,None);self.assertFalse(rejected["passed"]);self.assertEqual(rejected["qualification"]["failureDiagnostic"],detail)
+                p.write_text(json.dumps({"passed":False,"observedStages":list(STAGES[:3]),"actualDocumentsUi":False,"firstFailedStage":"wrong-kind-refused","failureDiagnostic":{**detail,"status":"private-uri"}}))
+                self.assertIsNone(aggregate(w,0,None)["qualification"]["failureDiagnostic"]);p.write_text(json.dumps(q))
                 p=w/"qualification/output-proof.json";p.write_text(json.dumps({**out,"sourceDocumentsUnchanged":False}));self.assertFalse(aggregate(w,0,None)["passed"])
                 self.assertNotIn(DOCS[0],json.dumps(good));self.assertNotIn(next(iter(OUTPUTS)),json.dumps(good))
                 report=w/"cut-android-summary/summary.json";report.write_text(json.dumps(good));finish_summary(report,"failed")

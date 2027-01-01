@@ -16,8 +16,10 @@ import (
 
 // Explicit private, narrow combined candidate. No host, capability, or
 // default renderer is activated here. The actual original is still paired.
+const WindowsPairedStyledFixtureProfile = "cut.windows.protected.paired-styled-lut.1"
+
 const (
-	nativePairedStyledProfile         = "cut.windows.protected.paired-styled-lut.1"
+	nativePairedStyledProfile         = WindowsPairedStyledFixtureProfile
 	nativePairedStyledMaxCaptionBytes = 16 << 10
 	nativePairedStyledMaxCues         = 4
 	nativePairedStyledPixels          = nativePairMaxFrames * 1280 * 720 * 5
@@ -120,6 +122,20 @@ func planNativePairedStyled(doc timeline2.Document, cube, captionBytes []byte) (
 func AdmitWindowsProtectedPairedStyled(doc timeline2.Document, cube, captionBytes []byte) error {
 	_, e := planNativePairedStyled(doc, cube, captionBytes)
 	return e
+}
+
+// ProtectedPairedStyledReservation exposes the exact bounded protected job
+// reservation to the separate host without granting any render authority.
+func ProtectedPairedStyledReservation(doc timeline2.Document, cube, captionBytes []byte) (int64, error) {
+	p, e := planNativePairedStyled(doc, cube, captionBytes)
+	if e != nil {
+		return 0, e
+	}
+	h, e := wavHeader(p.pair.plan.Samples)
+	if e != nil {
+		return 0, e
+	}
+	return p.compose.ReservedBytes + int64(len(h)) + p.pair.plan.Samples*4 + timeline2.HighMetadataLimit, nil
 }
 
 type NativePairedStyledProof struct {

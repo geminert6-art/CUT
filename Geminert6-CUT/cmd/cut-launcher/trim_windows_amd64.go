@@ -99,6 +99,9 @@ func openTrimEditor(system, address string) error {
 func runWindowsTrimPilot(args []string) error    { return runWindowsPrivatePilot(args, "trim") }
 func runWindowsEffectsPilot(args []string) error { return runWindowsPrivatePilot(args, "effects") }
 func runWindowsLinkedPilot(args []string) error  { return runWindowsPrivatePilot(args, "linked") }
+func runWindowsStyledLinkedPilot(args []string) error {
+	return runWindowsPrivatePilot(args, "styled-linked")
+}
 func runWindowsPrivatePilot(args []string, pilot string) error {
 	mode, scope, title := "--windows-trim-pilot", trimtools.Scope, "CUT Trim"
 	switch pilot {
@@ -107,6 +110,8 @@ func runWindowsPrivatePilot(args []string, pilot string) error {
 		mode, scope, title = "--windows-effects-pilot", trimtools.EffectsScope, "CUT Effects Room"
 	case "linked":
 		mode, scope, title = "--windows-linked-pilot", trimtools.LinkedScope, "CUT Linked Edit Room"
+	case "styled-linked":
+		mode, scope, title = "--windows-styled-linked-pilot", trimtools.StyledLinkedScope, "CUT Styled Linked Room"
 	default:
 		return errors.New("Unknown private pilot")
 	}
