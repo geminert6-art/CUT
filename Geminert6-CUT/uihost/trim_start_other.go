@@ -9,3 +9,5 @@ func startWindowsTrimPilot([]string) error {
 }
 
 func startWindowsEffectsPilot([]string) error { return trimtools.ErrWindows }
+
+func startWindowsLinkedPilot([]string) error { return trimtools.ErrWindows }

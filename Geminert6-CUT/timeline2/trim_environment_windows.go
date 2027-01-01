@@ -162,6 +162,7 @@ func trimCheckMedia(e *WindowsTrimEnvironment, archive, ff, probe string) error 
 
 const trimFolder = "Geminert6-CUT-Windows-Trim-Pilot-v1"
 const effectsRoomFolder = "Geminert6-CUT-Windows-Effects-Room-v1"
+const linkedRoomFolder = "Geminert6-CUT-Windows-Linked-Edit-Room-v1"
 
 func OpenWindowsTrimEnvironment(archive, ff, probe string) (*WindowsTrimEnvironment, error) {
 	return openWindowsPilotEnvironment(archive, ff, probe, trimFolder)
@@ -175,6 +176,15 @@ func OpenWindowsEffectsEnvironment(archive, ff, probe string) (*WindowsTrimEnvir
 		return nil, err
 	}
 	return openWindowsPilotEnvironment(archive, ff, probe, effectsRoomFolder)
+}
+
+// Linked Room applies the identical non-elevated, confirmed non-admin
+// policy as Effects Room but a third distinct fixed collection and lease.
+func OpenWindowsLinkedEnvironment(archive, ff, probe string) (*WindowsTrimEnvironment, error) {
+	if err := standardEffectsToken(); err != nil {
+		return nil, err
+	}
+	return openWindowsPilotEnvironment(archive, ff, probe, linkedRoomFolder)
 }
 func standardEffectsToken() error {
 	sys, _, e := winTrimFolders()
@@ -214,7 +224,7 @@ func standardEffectsToken() error {
 }
 
 func openWindowsPilotEnvironment(archive, ff, probe, folder string) (*WindowsTrimEnvironment, error) {
-	if folder != trimFolder && folder != effectsRoomFolder {
+	if folder != trimFolder && folder != effectsRoomFolder && folder != linkedRoomFolder {
 		return nil, bad("unknown application pilot directory")
 	}
 

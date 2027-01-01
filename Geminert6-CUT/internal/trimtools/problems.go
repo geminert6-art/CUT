@@ -34,6 +34,20 @@ func Message(code string) string {
 // Preserve the old trim wording and add truthful room-specific actionable
 // startup errors without reflecting local paths or confidential tool data.
 func MessageFor(scope, code string) string {
+	if scope == LinkedScope {
+		switch code {
+		case "standard-user":
+			return "Open Linked Edit Room as a non-elevated standard Windows user. Do not change account security or existing folders."
+		case "media":
+			return "Linked Edit Room did not run the selected tools. Choose the original verified Gyan 7.1.1 archive and its matching local ffmpeg.exe/ffprobe.exe."
+		case "platform":
+			return "Linked Edit Room requires native Windows x64. Ordinary CUT is unchanged."
+		case "startup":
+			return "Could not open the separate private Linked Edit Room. Quit another Linked Edit Room window first. A private fixed NTFS LocalAppData is required."
+		default:
+			return "No verified local Linked Edit Room startup result."
+		}
+	}
 	if scope != EffectsScope {
 		return Message(code)
 	}

@@ -1,6 +1,6 @@
 # Authenticated protected paired trim host candidate
 
-**Internal test host, not a shipping editor/installer/launcher capability.** No production flag, environment setting, existing native launcher, ordinary host, effects host or Android lane enables this constructor. There is no fallback to silent rendering or general FFmpeg file-path operations.
+**Internal test host, not a shipping editor/installer/launcher capability.** This internal test constructor is not enabled by a production flag, environment setting, ordinary host, effects host or Android lane. The later separately marked, explicitly opted-in [Linked Edit Room candidate](WINDOWS-LINKED-ROOM.md) uses this paired service through restricted room routes; it is not installed-app certification. There is no fallback to silent rendering or general FFmpeg file-path operations.
 
 ## Scope
 

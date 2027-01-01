@@ -11,3 +11,7 @@ func runWindowsTrimPilot([]string) error {
 func runWindowsEffectsPilot([]string) error {
 	return errors.New("Effects Room requires native Windows x64")
 }
+
+func runWindowsLinkedPilot([]string) error {
+	return errors.New("Linked Edit Room requires native Windows x64")
+}

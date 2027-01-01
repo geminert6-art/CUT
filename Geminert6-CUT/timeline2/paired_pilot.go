@@ -33,6 +33,9 @@ func PairedPilotSource(s Source) bool {
 	return uuid.MatchString(s.AssetID) && s.Still == nil && PilotVideo(s.Video) && s.Video.TimeBase == (Time{Numerator: 1, Denominator: 30000}) && s.Video.DurationTicks == s.Video.FrameCount*1000 && s.Audio != nil && s.Audio.Stream == 1 && s.Audio.Codec == "aac" && s.Audio.Channels == 2 && s.Audio.SampleRate == SampleRate && s.Audio.StartOffset == zero && s.Audio.DurationSamples == s.Video.FrameCount*1600
 }
 
+// PairedPilotShape is a read-only exact linked-room document contract.
+// The original/receipt and actual media are independently qualified by host.
+func PairedPilotShape(d Document) bool { return pairedPilotShape(d) }
 func pairedPilotShape(d Document) bool {
 	if d.Validate() != nil || d.Output != PilotOutput() || len(d.Transitions) != 0 || len(d.Sources) != 1 || !PairedPilotSource(d.Sources[0]) {
 		return false

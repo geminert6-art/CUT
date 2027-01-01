@@ -96,12 +96,19 @@ func openTrimEditor(system, address string) error {
 	}
 	return errors.New("Microsoft Edge must be installed locally to open the Windows trim pilot")
 }
-func runWindowsTrimPilot(args []string) error    { return runWindowsPrivatePilot(args, false) }
-func runWindowsEffectsPilot(args []string) error { return runWindowsPrivatePilot(args, true) }
-func runWindowsPrivatePilot(args []string, effects bool) error {
+func runWindowsTrimPilot(args []string) error    { return runWindowsPrivatePilot(args, "trim") }
+func runWindowsEffectsPilot(args []string) error { return runWindowsPrivatePilot(args, "effects") }
+func runWindowsLinkedPilot(args []string) error  { return runWindowsPrivatePilot(args, "linked") }
+func runWindowsPrivatePilot(args []string, pilot string) error {
 	mode, scope, title := "--windows-trim-pilot", trimtools.Scope, "CUT Trim"
-	if effects {
+	switch pilot {
+	case "trim":
+	case "effects":
 		mode, scope, title = "--windows-effects-pilot", trimtools.EffectsScope, "CUT Effects Room"
+	case "linked":
+		mode, scope, title = "--windows-linked-pilot", trimtools.LinkedScope, "CUT Linked Edit Room"
+	default:
+		return errors.New("Unknown private pilot")
 	}
 	system, e := pilotSystemDir()
 	if e != nil {

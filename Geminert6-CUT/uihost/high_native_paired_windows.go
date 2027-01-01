@@ -15,6 +15,7 @@ import (
 )
 
 const windowsPairedMarker = "CUT.INTERNAL.WINDOWS.PAIRED.1"
+const windowsLinkedRoomMarker = "CUT private Windows Linked Edit Room v1\n"
 
 type windowsPairedHost struct{ *windowsDirectHost }
 
@@ -91,6 +92,11 @@ func (x *windowsPairedHost) pairedTrim(h *highWorkspace, w http.ResponseWriter, 
 	if _, e = h.active.J.Apply(r.Context(), pin.RevisionID, timeline2.Command{Op: "paired-pilot-trim-v1", PairedTrim: &request}); e != nil {
 		fail(w, 409, "Linked trim refused; saved revision unchanged or requires reopening")
 		return
+	}
+	// User-facing Room revisions retire only the active ticket. The
+	// independently qualified internal fixture behavior stays unchanged.
+	if h.linkedPilot {
+		x.close()
 	}
 	h.respond(w)
 }

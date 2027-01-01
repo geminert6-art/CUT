@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,"><title>CUT • Linked Edit Room</title>
+<link rel="stylesheet" href="/trim.css"><script defer src="/trim.js"></script>
+</head>
+<body>
+<header><div class="brand">CUT<span class="slash"> / </span><span class="room">Linked Edit Room</span></div><div class="head-actions"><span class="pill">LOCAL EXPERIMENTAL</span><button id="quit" disabled>Quit</button></div></header>
+<main>
+<div class="hero"><div><p class="eyebrow">02 / PICTURE &amp; SOUND</p><h1>Keep every beat in sync<span>.</span></h1><p class="lede">Select one paired MP4, make a precise cut of both picture and stereo audio, then export a verified copy. No silent fallback.</p></div><div class="profile"><span class="indicator"></span><strong>720p / 30 fps</strong><small>H.264 · AAC stereo / 48 kHz</small><small>Not a full native editor</small></div></div>
+<div class="work linked-work">
+<div class="left-column">
+<section class="panel"><h2><span>01</span> Project</h2><div class="pair"><label>New project name<input id="name" maxlength="60" value="Untitled linked edit"></label><button id="create" disabled>Create</button></div><div class="pair"><label>Saved projects<select id="projects"></select></label><button id="open" disabled>Open</button></div><p class="meta" id="current">No project open.</p></section>
+<section class="panel"><h2><span>02</span> Linked original</h2><label class="file-label" id="choose">Choose one paired MP4<input type="file" id="file" accept=".mp4,video/mp4" disabled></label><p class="meta" id="source">No source selected.</p><div class="media-profile"><span>Picture<b>1280 × 720</b>30 fps · SDR BT.709</span><span>Audio<b>AAC-LC stereo</b>48,000 sample pairs/s</span></div><p class="micro">Up to 4 MiB / 120 frames. Exact paired clocks and AAC edit list required. Some otherwise playable MP4s will be refused. Your original is kept.</p></section>
+</div>
+<section class="panel controls linked-controls">
+<div class="panel-head"><h2><span>03</span> Coupled trim</h2><span class="state-badge" id="saved-state">Not saved</span></div>
+<div class="link-note"><span class="link-icon">LINKED</span> One range controls both tracks.</div>
+<div class="track-stack"><div class="track"><div class="track-label"><b>V1 Picture</b>30 fps</div><div class="track-bar"><i id="video-range" hidden></i><span>0</span><span id="frame-max">—</span></div></div><div class="track"><div class="track-label"><b>A1 Stereo</b>48 kHz</div><div class="track-bar audio"><i id="audio-range" hidden></i><span>0</span><span id="sample-max">—</span></div></div></div>
+<p class="micro">Range diagram only; the bars represent the same exact edit interval, not video playback or a measured waveform.</p>
+<div class="grid-two"><label>In frame (included)<input id="first" type="number" min="0" step="1" disabled></label><label>End frame (excluded)<input id="last" type="number" min="1" step="1" disabled></label></div>
+<p class="micro">Frames are zero-based. In is the first frame kept. End is the first frame not kept. Each frame corresponds to exactly 1,600 stereo sample pairs.</p>
+<div class="timing-details"><div>Displayed frames<strong id="duration">—</strong></div><div>Duration<strong id="seconds">—</strong></div><div>Stereo sample pairs<strong id="samples">—</strong></div></div>
+<div class="audio-status" id="audio-status"><b>Picture + stereo stay together.</b> A verified source and saved pair are required; no mute or discard option.</div>
+</section></div>
+<section class="actionbar"><div><strong id="summary">Open a verified linked project.</strong><p id="status" role="status" aria-live="polite">Opening your private Linked Edit Room…</p></div><div class="buttons"><button id="save" disabled>Save linked trim</button><button id="render" class="primary" disabled>Export saved pair</button><button id="cancel" disabled>Cancel job</button><button id="download" class="primary" hidden disabled>Save verified MP4</button></div></section>
+<footer>Exact short paired trim only. No effects, separate audio editing, playback, subtitles, hardware encoding or UHD/long-project claim.</footer>
+</main>
+</body></html>

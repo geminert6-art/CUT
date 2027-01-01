@@ -107,7 +107,7 @@ func validTrimExportToken(key string) bool {
 }
 func (h *host) trimRequest(w http.ResponseWriter, r *http.Request) {
 	x := h.High
-	if x == nil || !x.pilotLimited() {
+	if x == nil || (!x.pilotLimited() && !x.linkedPilot) {
 		fail(w, 404, "Trim pilot unavailable")
 		return
 	}
@@ -158,6 +158,10 @@ func (h *host) trimRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if strings.HasPrefix(path, "/pilot/chunk/") {
+		if x.linkedPilot && (len(r.Header.Values("Content-Type")) != 1 || len(r.Header.Values("X-CUT-Offset")) != 1) {
+			fail(w, 400, "One exact linked chunk header required")
+			return
+		}
 		id := strings.TrimPrefix(path, "/pilot/chunk/")
 		if !assetID.MatchString(id) {
 			fail(w, 400, "Invalid upload")
@@ -225,6 +229,10 @@ func (h *host) trimRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	if x.active == nil {
 		fail(w, 409, "Open a trim project first")
+		return
+	}
+	if x.linkedPilot {
+		x.linkedSaveRenderLocked(w, r, path, o)
 		return
 	}
 	if x.effectsPilot {

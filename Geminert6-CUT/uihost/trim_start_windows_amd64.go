@@ -17,19 +17,28 @@ import (
 	"time"
 )
 
-func startWindowsTrimPilot(args []string) error    { return startWindowsPrivatePilot(args, false) }
-func startWindowsEffectsPilot(args []string) error { return startWindowsPrivatePilot(args, true) }
-func startWindowsPrivatePilot(args []string, effects bool) error {
+func startWindowsTrimPilot(args []string) error    { return startWindowsPrivatePilot(args, "trim") }
+func startWindowsEffectsPilot(args []string) error { return startWindowsPrivatePilot(args, "effects") }
+func startWindowsLinkedPilot(args []string) error  { return startWindowsPrivatePilot(args, "linked") }
+func startWindowsPrivatePilot(args []string, mode string) error {
 	archive, ff, fp, e := trimtools.Arguments(args)
 	if e != nil {
 		return e
 	}
 	openEnvironment := timeline2.OpenWindowsTrimEnvironment
 	marker, scope := "CUT qualified Windows trim private collection v1\n", trimtools.Scope
-	if effects {
+	switch mode {
+	case "trim":
+	case "effects":
 		openEnvironment = timeline2.OpenWindowsEffectsEnvironment
 		marker = windowsEffectsRoomMarker
 		scope = trimtools.EffectsScope
+	case "linked":
+		openEnvironment = timeline2.OpenWindowsLinkedEnvironment
+		marker = windowsLinkedRoomMarker
+		scope = trimtools.LinkedScope
+	default:
+		return errors.New("unknown private pilot")
 	}
 	env, e := openEnvironment(archive, ff, fp)
 	if e != nil {
@@ -58,13 +67,18 @@ func startWindowsPrivatePilot(args []string, effects bool) error {
 		return e
 	}
 	x.nativeDirect = &windowsDirectHost{}
-	x.trimPilot = !effects
-	x.effectsPilot = effects
+	x.trimPilot = mode == "trim"
+	x.effectsPilot = mode == "effects"
+	x.linkedPilot = mode == "linked"
 	defer x.close()
 	ui := trimStatic
-	if effects {
+	switch mode {
+	case "effects":
 		x.nativeDirect = &windowsEffectsHost{windowsDirectHost: &windowsDirectHost{}}
 		ui = effectsRoomStatic
+	case "linked":
+		x.nativeDirect = &windowsPairedHost{windowsDirectHost: &windowsDirectHost{paired: true}}
+		ui = linkedRoomStatic
 	}
 	static, e := ui()
 	if e != nil {

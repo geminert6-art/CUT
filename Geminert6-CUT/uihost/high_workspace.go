@@ -40,6 +40,7 @@ type highWorkspace struct {
 	root           string
 	identity       os.FileInfo
 	native         nativeHighCollection
+	linkedPilot    bool                 // explicit separate private audio-preserving Linked Edit Room
 	effectsPilot   bool                 // separate private 720p30 Effects Room
 	trimPilot      bool                 // shipping candidate; set only by the separate opt-in Windows x64 constructor
 	nativeDirect   nativeHighDirectHost // internal qualification or isolated Windows x64 trim app
@@ -465,6 +466,10 @@ func highReadObjectBounded(w http.ResponseWriter, r *http.Request, limit int64) 
 	return object(b)
 }
 func (h *highWorkspace) respond(w http.ResponseWriter) {
+	if h.linkedPilot {
+		h.linkedRespond(w)
+		return
+	}
 	if h.effectsPilot {
 		h.effectsRespond(w)
 		return

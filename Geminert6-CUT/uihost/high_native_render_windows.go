@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -461,6 +462,10 @@ func (x *windowsDirectHost) serve(h *highWorkspace, w http.ResponseWriter, r *ht
 	w.Header().Set("X-CUT-Caption-Revision", t.view.CaptionRevisionID)
 	w.Header().Set("X-CUT-Caption-SHA256", t.view.CaptionTrackSHA256)
 	w.Header().Set("X-CUT-Output-SHA256", t.media.SHA256)
+	if x.paired && h.linkedPilot {
+		w.Header().Set("X-CUT-Audio-Present", strconv.FormatBool(t.view.Audio))
+		w.Header().Set("X-CUT-Presented-Samples", strconv.FormatInt(t.view.PresentedSamples, 10))
+	}
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(2 * time.Minute))
 	http.ServeContent(w, r, "cut-verified.mp4", time.Time{}, f)
 }
