@@ -7,13 +7,17 @@ import java.io.*;
 
 /** Only the verified QA app can access these explicitly staged synthetic files. */
 public final class LookEditorFixtureProvider extends ContentProvider {
-    static final String AUTH="org.geminert6.cut.qa.lookedit",ROOT="CUT-look-editor-fixtures";
+    static final String AUTH="org.geminert6.cut.qa.lookedit",
+        ROOT=HighProfileQaBuild.PAIRED_CUBE3D_EDITOR_QA?"CUT-cube3d-editor-fixtures":"CUT-look-editor-fixtures";
     @Override public boolean onCreate(){return HighProfileQaBuild.PAIRED_LOOK_EDITOR_QA;}
     private File file(Uri uri)throws FileNotFoundException{
         if(!HighProfileQaBuild.PAIRED_LOOK_EDITOR_QA||getContext()==null||uri==null||!"content".equals(uri.getScheme())||!AUTH.equals(uri.getAuthority())
                 ||uri.getPathSegments().size()!=1||uri.getQuery()!=null||uri.getFragment()!=null)throw new FileNotFoundException();
         String n=uri.getLastPathSegment();
-        if(!"look-source.mp4".equals(n)&&!"amber-print.cube".equals(n)&&!"unsupported-3d.cube".equals(n)&&!"look-result.mp4".equals(n)&&!"bypass-result.mp4".equals(n))throw new FileNotFoundException();
+        boolean allowed=HighProfileQaBuild.PAIRED_CUBE3D_EDITOR_QA
+            ? "cube-source.mp4".equals(n)||"crossmix.cube".equals(n)||"unsupported-1d.cube".equals(n)||"unsupported-domain.cube".equals(n)||"look-result.mp4".equals(n)||"bypass-result.mp4".equals(n)
+            : "look-source.mp4".equals(n)||"amber-print.cube".equals(n)||"unsupported-3d.cube".equals(n)||"look-result.mp4".equals(n)||"bypass-result.mp4".equals(n);
+        if(!allowed)throw new FileNotFoundException();
         try{File d=new File(getContext().getNoBackupFilesDir().getCanonicalFile(),ROOT),f=new File(d,n);
             if(!d.equals(d.getCanonicalFile())||!f.equals(f.getCanonicalFile())||!f.isFile())throw new FileNotFoundException();return f;}
         catch(IOException e){throw new FileNotFoundException();}

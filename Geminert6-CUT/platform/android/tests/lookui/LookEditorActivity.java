@@ -19,6 +19,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class LookEditorActivity extends Activity {
     static final int SOURCE=180,LUT=181,SAVE=182;
     private static final ExecutorService IO=Executors.newSingleThreadExecutor();
+    private static final boolean CUBE=HighProfileQaBuild.PAIRED_CUBE3D_EDITOR_QA;
+    private static final String LOOK_NAME=CUBE?"3D":"1D";
     private final Handler handler=new Handler(Looper.getMainLooper());private final AtomicBoolean stop=new AtomicBoolean();
     private CancellationSignal documentStop=new CancellationSignal();
     private boolean ready,busy,dead,stale;private int waiting,strength=50;
@@ -51,11 +53,12 @@ public final class LookEditorActivity extends Activity {
         label("CUT  /  COLOR LAB","brand",12,0xffffcf86).setLetterSpacing(.19f);
         label("Color & tone","title",30,0xfff4f4ef).setTypeface(Typeface.DEFAULT,Typeface.BOLD);
         label("SOFTWARE ONLY · API 34 x86_64 · 720p30","lane",14,0xffffcf86);
-        label("Disposable paired editing test. Select one 96-frame Rec.709 AVC + AAC stereo source, linked range [8,48), and a unit-domain 1D RGB .cube (2–256 rows). No arbitrary source size, 3D LUT, live monitor or hardware fallback.","limits",14,0xffc3c5ba);
+        label(CUBE?"Disposable paired editing test. Select one 96-frame Rec.709 AVC + AAC stereo source, linked range [8,48), and a unit-domain 3D RGB .cube (edge 2–17, trilinear). No mixed/1D/alternate-domain LUT, arbitrary source size, live monitor or hardware fallback.":
+            "Disposable paired editing test. Select one 96-frame Rec.709 AVC + AAC stereo source, linked range [8,48), and a unit-domain 1D RGB .cube (2–256 rows). No arbitrary source size, 3D LUT, live monitor or hardware fallback.","limits",14,0xffc3c5ba);
         enter=button("Enter software look lab","enter",this::activate);
         source=button("Open local MP4 · fixed linked trim…","source",()->picker(SOURCE));
         selection=label("No source","selection",16,0xfff4f4ef);
-        pick=button("Select local 1D .cube…","curve",()->picker(LUT));
+        pick=button("Select local "+LOOK_NAME+" .cube…","curve",()->picker(LUT));
         recipe=label("No curve selected","recipe",15,0xffc3c5ba);
         label("Strength","amount-title",18,0xfff4f4ef);
         zero=button("0% · Original","zero",()->change(0));half=button("50% · Blend","half",()->change(50));full=button("100% · Full curve","full",()->change(100));
@@ -89,7 +92,7 @@ public final class LookEditorActivity extends Activity {
         apply.setEnabled(edit&&selected&&dirty());render.setEnabled(edit&&committed!=null&&!dirty());
         save.setEnabled(idle&&ready&&output!=null&&!stale);discard.setEnabled(idle&&ready&&output!=null);cancel.setEnabled(busy);
         selection.setText(project==null?"No source":"[8, 48) · 40 frames · 64,000 stereo sample pairs");
-        recipe.setText(!selected?"No curve selected":committed!=null&&Arrays.equals(committed.raw,draft)?"1D .cube · "+committed.curveSha.substring(0,12):"Validated local 1D .cube · not yet saved");
+        recipe.setText(!selected?"No curve selected":committed!=null&&Arrays.equals(committed.raw,draft)?LOOK_NAME+" .cube · "+committed.curveSha.substring(0,12):"Validated local "+LOOK_NAME+" .cube · not yet saved");
         amount.setText(strength+"%"+(selected?(dirty()?" · not applied":" · saved"):""));
     }
     private void picker(int op){
@@ -104,7 +107,7 @@ public final class LookEditorActivity extends Activity {
         if(code!=RESULT_OK||data==null||data.getData()==null){status.setText("Picker cancelled. Existing grade and source unchanged.");return;}
         Uri u=data.getData();if(!"content".equals(u.getScheme())){status.setText("Select a local document.");return;}
         if(req==SOURCE&&project==null)work("Proving picture, original and linked stereo…",()->store.importSource(u,stop,documentStop),p->{project=p;status.setText("Exact linked source imported.");});
-        else if(req==LUT&&project!=null&&output==null)work("Validating bounded RGB .cube…",()->store.selectCurve(u,stop,documentStop),b->{draft=b;status.setText("Validated local 1D curve. Apply to save the grade.");});
+        else if(req==LUT&&project!=null&&output==null)work("Validating bounded RGB .cube…",()->store.selectCurve(u,stop,documentStop),b->{draft=b;status.setText("Validated local "+LOOK_NAME+" curve. Apply to save the grade.");});
         else if(req==SAVE&&output!=null&&!stale){JSONObject r=output;work("Writing and reading back a new MP4…",()->{store.publish(project,r,u,stop,documentStop);return true;},
             v->{output=null;stale=false;status.setText("Saved and verified new graded MP4.");});}
     }

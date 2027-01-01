@@ -14,7 +14,7 @@ finish_build(){
             if ((rc==0));then rc=1;BUILD_STAGE=cleanup;fi
         fi
     fi
-    if [[ "${CUT_ANDROID_PAIRED_LOOK_UI_QA:-0}" == 1 ]];then
+    if [[ "${CUT_ANDROID_PAIRED_LOOK_UI_QA:-0}" == 1 || "${CUT_ANDROID_PAIRED_CUBE3D_UI_QA:-0}" == 1 ]];then
         if ((rc==0));then printf 'CUT_LOOK_UI_BUILD_V1 stage=complete result=passed\n' >&2
         else printf 'CUT_LOOK_UI_BUILD_V1 stage=%s result=failed\n' "$BUILD_STAGE" >&2;fi
     fi
@@ -105,14 +105,26 @@ case "$CUBE3D" in
      PAIR_BOOL=true;PAIR_LOOK_BOOL=true;CUBE3D_BOOL=true ;;
   *) echo 'Unknown isolated 3D look QA flag.' >&2;exit 1 ;;
 esac
-printf 'package org.geminert6.cut;\nfinal class HighProfileQaBuild { static final boolean SOFTWARE_EDITOR_QA = %s; static final boolean PAIRED_AV_QA = %s; static final boolean PAIRED_EDITOR_QA = %s; static final boolean PAIRED_LOOK_QA = %s; static final boolean PAIRED_LOOK_EDITOR_QA = %s; static final boolean PAIRED_CUBE3D_QA = %s; }\n' "$QA_BOOL" "$PAIR_BOOL" "$PAIR_EDITOR_BOOL" "$PAIR_LOOK_BOOL" "$LOOK_UI_BOOL" "$CUBE3D_BOOL" > "$work/gen/org/geminert6/cut/HighProfileQaBuild.java"
+CUBE_UI="${CUT_ANDROID_PAIRED_CUBE3D_UI_QA:-0}"
+CUBE_UI_BOOL=false
+case "$CUBE_UI" in
+ 0) ;;
+ 1) [[ "${CUT_ANDROID_WITH_TESTS:-0}" == 1 && "$PAIR_QA" == 0 && "$PAIR_EDITOR" == 0 && "$PAIR_LOOK" == 0 && "$LOOK_UI" == 0 && "$CUBE3D" == 0 && "$QA_EDITOR" == 0 && "${CUT_ANDROID_HIGH_FIXTURES:-0}" == 0 ]] || {
+      echo 'Editable 3D curve requires its own isolated QA build.' >&2;exit 1; }
+    PAIR_BOOL=true;PAIR_LOOK_BOOL=true;LOOK_UI_BOOL=true;CUBE3D_BOOL=true;CUBE_UI_BOOL=true;APP_MANIFEST="$work/cube3d-editor-manifest.xml"
+    python3 "$HERE/tests/lookui/look_manifest.py" app "$HERE/src/main/AndroidManifest.xml" "$APP_MANIFEST" ;;
+ *) echo 'Unknown editable 3D look QA flag.' >&2;exit 1 ;;
+esac
+printf 'package org.geminert6.cut;\nfinal class HighProfileQaBuild { static final boolean SOFTWARE_EDITOR_QA = %s; static final boolean PAIRED_AV_QA = %s; static final boolean PAIRED_EDITOR_QA = %s; static final boolean PAIRED_LOOK_QA = %s; static final boolean PAIRED_LOOK_EDITOR_QA = %s; static final boolean PAIRED_CUBE3D_QA = %s; static final boolean PAIRED_CUBE3D_EDITOR_QA = %s; }\n' "$QA_BOOL" "$PAIR_BOOL" "$PAIR_EDITOR_BOOL" "$PAIR_LOOK_BOOL" "$LOOK_UI_BOOL" "$CUBE3D_BOOL" "$CUBE_UI_BOOL" > "$work/gen/org/geminert6/cut/HighProfileQaBuild.java"
 "$BT/aapt2" link -I "$ANDROID_JAR" --manifest "$APP_MANIFEST" --java "$work/gen" --min-sdk-version 28 --target-sdk-version 36 -o "$work/resources.apk" "$work/res.zip"
 mapfile -d '' java_src < <(find "$HERE/src/main/java" "$work/gen" -name '*.java' -print0)
-if [[ "$CUBE3D" == 1 ]];then java_src+=("$HERE/tests/cube3d/SoftwareCube3D.java" "$HERE/tests/cube3d/Cube3DRender.java");fi
+if [[ "$CUBE3D" == 1 || "$CUBE_UI" == 1 ]];then java_src+=("$HERE/tests/cube3d/SoftwareCube3D.java" "$HERE/tests/cube3d/Cube3DRender.java");fi
 if [[ "$PAIR_LOOK" == 1 || "$LOOK_UI" == 1 ]];then java_src+=("$HERE/tests/look/SoftwareCurve1D.java" "$HERE/tests/qaapp/PairedCurveRender.java");fi
 if [[ "$QA_EDITOR" == 1 ]];then java_src+=("$HERE/tests/qaapp/SoftwareUiFixtureProvider.java");fi
 if [[ "$PAIR_EDITOR" == 1 ]];then java_src+=("$HERE/tests/qaapp/PairEditorActivity.java" "$HERE/tests/qaapp/PairEditorFiles.java" "$HERE/tests/qaapp/PairEditorFixtureProvider.java");fi
-if [[ "$LOOK_UI" == 1 ]];then java_src+=("$HERE/tests/qaapp/PairEditorFiles.java" "$HERE/tests/lookui/LookEditorActivity.java" "$HERE/tests/lookui/LookEditorStore.java" "$HERE/tests/lookui/LookEditorFixtureProvider.java");fi
+if [[ "$LOOK_UI" == 1 || "$CUBE_UI" == 1 ]];then java_src+=("$HERE/tests/qaapp/PairEditorFiles.java" "$HERE/tests/lookui/LookEditorActivity.java" "$HERE/tests/lookui/LookEditorStore.java" "$HERE/tests/lookui/LookEditorFixtureProvider.java");fi
+if [[ "$LOOK_UI" == 1 ]];then java_src+=("$HERE/tests/lookui/LookEditorRecipe.java");fi
+if [[ "$CUBE_UI" == 1 ]];then java_src+=("$HERE/tests/cube3dui/LookEditorRecipe.java");fi
 BUILD_STAGE=app-java
 "$JAVA_HOME/bin/javac" --release 8 -cp "$ANDROID_JAR:$work/bridge.jar" -d "$work/java" "${java_src[@]}"
 BUILD_STAGE=app-package
@@ -186,6 +198,21 @@ import sys
 s=Path(sys.argv[1]).read_text();assert s.count('</manifest>')==1
 Path(sys.argv[2]).write_text(s.replace('</manifest>',' <instrumentation android:name="org.geminert6.cut.PairedCube3DQualification" android:targetPackage="org.geminert6.cut" android:label="CUT isolated 3D RGB lattice QA"/>\n</manifest>'))
 PYCUBE
+    fi
+    if [[ "$CUBE_UI" == 1 ]];then
+        BUILD_STAGE=editable-chart
+        python3 "$HERE/tests/cube3d/cube_fixtures.py" generate "$work/fixtures"
+        BUILD_STAGE=editable-half-reference
+        python3 "$HERE/tests/cube3dui/cube_editor_fixtures.py" generate "$work/fixtures"
+        BUILD_STAGE=editable-manifest
+        q_extra+=("$HERE/tests/look/CurveSwatches.java" "$HERE/tests/cube3dui/Cube3DEditorQualification.java")
+        q_manifest="$work/cube3d-editor-instrumentation.xml"
+        python3 - "$HERE/tests/device/AndroidManifest.xml" "$q_manifest" <<'PYCUBEUI'
+from pathlib import Path
+import sys
+s=Path(sys.argv[1]).read_text();assert s.count('</manifest>')==1
+Path(sys.argv[2]).write_text(s.replace('</manifest>',' <instrumentation android:name="org.geminert6.cut.Cube3DEditorQualification" android:targetPackage="org.geminert6.cut" android:label="CUT isolated editable 3D RGB grade QA"/>\n</manifest>'))
+PYCUBEUI
     fi
     BUILD_STAGE=test-java
     "$JAVA_HOME/bin/javac" --release 8 -cp "$ANDROID_JAR:$work/bridge.jar:$work/app.jar" -d "$work/test-classes" "$HERE/tests/device/NativeQualification.java" "$HERE/tests/device/HighProfileNativeQualification.java" "$HERE/tests/device/SoftwareOnlyNativeQualification.java" "$HERE/tests/device/SoftwareUiEditorQualification.java" "${q_extra[@]}"
