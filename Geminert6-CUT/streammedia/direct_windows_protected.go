@@ -136,6 +136,14 @@ func nativeDirectDocumentHash(d timeline2.Document) (string, error) {
 // job/revision gate while supplying the CURRENT scope/document; no route
 // should invoke this with merely cached render request values.
 func (r *WindowsDirectCandidate) Commit(ctx context.Context, current WindowsDirectScope, doc timeline2.Document) (*timeline2.WindowsHighStorage, []byte, error) {
+	return r.commitVerified(ctx, current, doc, func() ([]byte, error) {
+		return json.Marshal(windowsDirectReceipt{Format: "cut.windows.protected.direct.1", Scope: r.scope, OutputID: r.outputID, Proof: r.proof})
+	})
+}
+
+// Only in-package typed verifiers may supply the receipt builder; all document,
+// authority, pinned original, no-replace, and post-publish checks stay common.
+func (r *WindowsDirectCandidate) commitVerified(ctx context.Context, current WindowsDirectScope, doc timeline2.Document, receiptForVerifiedOutput func() ([]byte, error)) (*timeline2.WindowsHighStorage, []byte, error) {
 	if ctx == nil || r == nil || r.done || r.stage == nil || !current.valid() || current != r.scope {
 		return nil, nil, directFail("current authenticated native direct scope differs")
 	}
@@ -152,7 +160,7 @@ func (r *WindowsDirectCandidate) Commit(ctx context.Context, current WindowsDire
 	if e = r.source.Verify(ctx); e != nil {
 		return nil, nil, e
 	}
-	receipt, e := json.Marshal(windowsDirectReceipt{Format: "cut.windows.protected.direct.1", Scope: r.scope, OutputID: r.outputID, Proof: r.proof})
+	receipt, e := receiptForVerifiedOutput()
 	if e != nil {
 		return nil, nil, e
 	}

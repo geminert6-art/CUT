@@ -197,6 +197,47 @@ jobs:
             if (!($softwareEvents | Where-Object { $_.Action -eq 'pass' -and $_.Test -eq $name })) { throw "Unobserved software renderer test: $name" }
           }
           Write-Host 'Windows software-rendered fixtures passed. This is not installed app, device GPU, or long-footage certification.'
+      - name: Native protected Windows LUT, crop and motion candidate (actual core)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: Geminert6-CUT
+        timeout-minutes: 8
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $head = & git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Windows effects checkout differs from dispatched commit' }
+          $env:GOWORK = Join-Path (Get-Location).Path 'go.work'
+          # Use precisely the previous hash-verified, disposable 7.1.1 archive.
+          # Do not discover some other tool on PATH, fall back, or change it.
+          $root = Join-Path $env:RUNNER_TEMP 'cut-ffmpeg-7.1.1'
+          $archive = Join-Path $root 'ffmpeg.zip'
+          $expected = 'D760E1B3574402ED18B4865851F87D87E73965A982E6453212DF8621FED1C508'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne $expected) { throw 'Windows effects media archive digest differs' }
+          $bin = Join-Path $root 'ffmpeg-7.1.1-full_build\bin'
+          $env:CUT_TEST_FFMPEG = Join-Path $bin 'ffmpeg.exe'
+          $env:CUT_TEST_FFPROBE = Join-Path $bin 'ffprobe.exe'
+          foreach ($tool in @($env:CUT_TEST_FFMPEG,$env:CUT_TEST_FFPROBE)) {
+            if (![IO.Path]::IsPathFullyQualified($tool) -or !(Test-Path -LiteralPath $tool -PathType Leaf)) { throw 'Pinned absolute native media tool missing' }
+          }
+          $name = 'TestWindowsProtectedEffects720p30Actual'
+          $package = 'github.com/geminert6-art/cut/streammedia'
+          $proof = Join-Path $env:RUNNER_TEMP 'cut-native-protected-effects.jsonl'
+          & go test -json -count=1 -short=false -race -timeout 5m -run '^TestWindowsProtectedEffects720p30Actual$' ./streammedia > $proof
+          $rc = $LASTEXITCODE
+          if ($rc -ne 0) { Get-Content -LiteralPath $proof; throw 'Windows protected effects core test failed' }
+          $events = @(Get-Content -LiteralPath $proof | ForEach-Object { $_ | ConvertFrom-Json -ErrorAction Stop })
+          $runs = @($events | Where-Object { $_.Action -ceq 'run' })
+          $passes = @($events | Where-Object { $_.Action -ceq 'pass' -and $_.Test })
+          $suite = @($events | Where-Object { $_.Action -ceq 'pass' -and $_.Package -ceq $package -and !($_.Test) })
+          $bad = @($events | Where-Object { $_.Action -cin @('skip','fail','build-fail') })
+          if ($runs.Count -ne 1 -or $runs[0].Test -cne $name -or $runs[0].Package -cne $package -or
+              $passes.Count -ne 1 -or $passes[0].Test -cne $name -or $passes[0].Package -cne $package -or
+              $suite.Count -ne 1 -or $bad.Count -ne 0) {
+            Get-Content -LiteralPath $proof
+            throw 'Exact non-skipped native Windows effects test and package pass not observed'
+          }
+          Get-Content -LiteralPath $proof
+          Write-Host 'Qualified the isolated native Windows 720p30 LUT/crop/position effects core only. No installed editor, hardware, 4K or release claim.'
       - name: Actual host, project and media regression with race checking
         shell: bash
         working-directory: Geminert6-CUT
