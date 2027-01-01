@@ -50,6 +50,9 @@ Section "CUT" SEC_MAIN
   FileClose $0
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortCut "$SMPROGRAMS\Geminert6 CUT Dev.lnk" "$INSTDIR\CUT.exe"
+!ifdef CUT_ENABLE_WINDOWS_TRIM_PILOT
+  CreateShortCut "$SMPROGRAMS\Geminert6 CUT Trim Pilot (experimental).lnk" "$INSTDIR\CUT.exe" "--windows-trim-pilot"
+!endif
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Geminert6CUTDev" "DisplayName" "Geminert6 CUT (Development)"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Geminert6CUTDev" "Publisher" "Geminert6"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Geminert6CUTDev" "DisplayVersion" "0.1.0 dev"
@@ -79,6 +82,9 @@ Section "Uninstall"
   Delete "$INSTDIR\.cut-dev-install"
   Delete "$INSTDIR\Uninstall.exe"
   Delete "$SMPROGRAMS\Geminert6 CUT Dev.lnk"
+!ifdef CUT_ENABLE_WINDOWS_TRIM_PILOT
+  Delete "$SMPROGRAMS\Geminert6 CUT Trim Pilot (experimental).lnk"
+!endif
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Geminert6CUTDev"
   Goto un_done

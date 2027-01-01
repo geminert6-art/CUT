@@ -25,7 +25,7 @@ Optional `--fixture-dir /explicit/generated-dir` initializes the exact prior syn
 
 ## HTTP contract
 
-All routes except one-use bootstrap require the session cookie and exact loopback Host. POST requires exact Origin, no CORS, bounded strict semantic input. No raw filepath, URL or shell command HTTP endpoint. Source and export bytes are served only from receipt-backed host-owned paths.
+All ordinary development-editor routes except one-use bootstrap require the session cookie and exact loopback Host. The separate experimental Windows Trim Pilot uses origin-bound header authorization instead; see [its dedicated scope and qualification](WINDOWS-TRIM-PILOT.md). POST requires exact Origin, no CORS, bounded strict semantic input. No raw filepath, URL or shell command HTTP endpoint. Source and export bytes are served only from receipt-backed host-owned paths.
 
 - GET `/api/state`: {snapshot,document,plan,sources,media,projectTitle,capabilities,canUndo,canRedo}. Source row {assetId,title,previewUrl,url,available,prepared}; empty timeline plan null.
 - GET `/api/projects`: {projects:[{projectId,title,revisionId}],activeProjectId}.

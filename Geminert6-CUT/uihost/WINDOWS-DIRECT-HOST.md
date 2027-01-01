@@ -1,5 +1,7 @@
 # Windows protected direct render: authenticated internal host qualification
 
+This describes the earlier internal qualification, not the separate [opt-in Windows Trim room source candidate](WINDOWS-TRIM-PILOT.md) or an installed-app pass.
+
 The ordinary Windows launcher, R0 and the existing original-import-only native constructor are unchanged. The additional internal constructor `newWindowsDirectHighWorkspaceForTests` enables the protected 720p30 adapter only in the explicitly started native qualification host. There is no launcher argument, environment switch, public listener, new installer or hardware claim.
 
 **Scope:** a single verified, original-only, small (≤4 MiB) SDR H.264/AVC video, one neutral recorded trim, 1280×720 at exactly 30 fps and ≤120 source/output frames. The bounded native renderer rechecks the actual source clock/fidelity and original receipt and independently decodes stored and presented frames. No authored audio, effects, captions, normalized original, UHD or other frame rate is silently removed or downgraded. The pilot will refuse projects outside the scope.

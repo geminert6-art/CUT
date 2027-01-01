@@ -2,9 +2,11 @@ package streammedia
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"github.com/geminert6-art/cut/timeline"
 	"github.com/geminert6-art/cut/timeline2"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +15,52 @@ import (
 )
 
 func DiscoverDirectVideo(ctx context.Context, ffprobe, path string, maxFrames int64) (timeline2.Video, error) {
+	return discoverDirectVideo(ctx, ffprobe, path, maxFrames, false)
+}
+
+// First ordinary MP4 file-type atom; content and decoded clocks are verified separately.
+func trimMP4Header(r io.ReaderAt, size int64) bool {
+	var b [16]byte
+	if r == nil || size < 16 || size > 4<<20 {
+		return false
+	}
+	if n, e := r.ReadAt(b[:], 0); e != nil || n != len(b) {
+		return false
+	}
+	n := int64(binary.BigEndian.Uint32(b[:4]))
+	if string(b[4:8]) != "ftyp" || n < 16 || n > 4096 || n > size || n%4 != 0 {
+		return false
+	}
+	switch string(b[8:12]) {
+	case "isom", "iso2", "iso3", "iso4", "iso5", "iso6", "mp41", "mp42", "avc1", "dash", "M4V ":
+		return true
+	}
+	return false
+}
+
+// DiscoverWindowsTrimVideo refuses outside container, geometry and rate before
+// expensive decoded-clock checks. Generic direct import keeps its existing rules.
+func DiscoverWindowsTrimVideo(ctx context.Context, ffprobe, path string) (timeline2.Video, error) {
+	// The Windows importer holds the staged private original against writes
+	// and deletion for this call. Reject QuickTime and unrelated MOV-family
+	// containers; an extension/MIME declaration is not proof of MP4.
+	var z timeline2.Video
+	if ctx == nil || ctx.Err() != nil || !filepath.IsAbs(path) || filepath.Clean(path) != path {
+		return z, directFail("ordinary selected MP4 required")
+	}
+	f, e := os.Open(path)
+	if e != nil {
+		return z, e
+	}
+	i, e := f.Stat()
+	ok := e == nil && i.Mode().IsRegular() && trimMP4Header(f, i.Size())
+	f.Close()
+	if !ok {
+		return z, directFail("recognized MP4 file-type box and size required")
+	}
+	return discoverDirectVideo(ctx, ffprobe, path, timeline2.PilotSourceFrames, true)
+}
+func discoverDirectVideo(ctx context.Context, ffprobe, path string, maxFrames int64, trimOnly bool) (timeline2.Video, error) {
 	var z timeline2.Video
 	if ctx == nil || !filepath.IsAbs(ffprobe) || !filepath.IsAbs(path) || filepath.Clean(path) != path || maxFrames < 1 || maxFrames > timeline2.MaxFrames {
 		return z, directFail("invalid source discovery bounds")
@@ -57,6 +105,9 @@ func DiscoverDirectVideo(ctx context.Context, ffprobe, path string, maxFrames in
 	}
 	if s.Width < 2 || s.Height < 2 || s.Width > 3840 || s.Height > 3840 || s.Width%2 != 0 || s.Height%2 != 0 || s.Width*s.Height > 3840*2160 {
 		return z, directFail("unsupported actual geometry")
+	}
+	if trimOnly && (s.Width != 1280 || s.Height != 720 || rate.Numerator != 30 || rate.Denominator != 1) {
+		return z, directFail("trim pilot requires 1280x720 at 30 fps")
 	}
 	spec := SelectedVideo{Stream: 0, Width: s.Width, Height: s.Height, Clock: Clock{Rate: rate, TimeBase: base, FirstPTS: 0, ExpectedFrames: n}}
 	if e = checkSelectedMetadata(capture.Bytes(), spec); e != nil {

@@ -77,6 +77,7 @@ type exportValue struct {
 	result exportResult
 }
 type host struct {
+	trimOnly                                        bool // only set by a separate native x64 entry; never by a request
 	High                                            *highWorkspace
 	mu                                              sync.Mutex
 	Store                                           *store
@@ -273,7 +274,18 @@ func safeError(e error) string {
 	}
 	return "The local operation failed. No original media was replaced."
 }
+
+const trimSessionHeader = "X-CUT-Trim-Session"
+
 func (h *host) authenticated(r *http.Request) bool {
+	if h.trimOnly {
+		// Cookies are host-scoped, not port-scoped. A sibling local service
+		// must never receive this capability as ambient browser credentials.
+		v := r.Header.Values(trimSessionHeader)
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		return !h.stopping && len(v) == 1 && equal(v[0], h.session)
+	}
 	c, e := r.Cookie(h.cookieName)
 	return e == nil && equal(c.Value, h.session)
 }
@@ -308,6 +320,14 @@ func (h *host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "Loopback clients only")
 		return
 	}
+	if h.trimOnly {
+		origins := r.Header.Values("Origin")
+		site := r.Header.Get("Sec-Fetch-Site")
+		if len(origins) > 1 || len(origins) == 1 && origins[0] != h.origin || (site != "" && site != "same-origin" && site != "none") {
+			fail(w, 403, "Non-local trim origin refused")
+			return
+		}
+	}
 	if r.URL.Path == "/" && r.Method == "GET" && r.URL.RawQuery != "" {
 		q, e := url.ParseQuery(r.URL.RawQuery)
 		v, present := q["open"]
@@ -325,8 +345,15 @@ func (h *host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 401, "Invalid or consumed local bootstrap")
 			return
 		}
-		http.SetCookie(w, &http.Cookie{Name: h.cookieName, Value: h.session, HttpOnly: true, SameSite: http.SameSiteStrictMode, Path: "/"})
-		w.Header().Set("Location", "/")
+		if h.trimOnly {
+			// One-use bootstrap delivers the independent capability through
+			// a fragment (never part of the next HTTP request). Our public
+			// static shell removes it and uses origin-keyed sessionStorage.
+			w.Header().Set("Location", "/#cut-session="+h.session)
+		} else {
+			http.SetCookie(w, &http.Cookie{Name: h.cookieName, Value: h.session, HttpOnly: true, SameSite: http.SameSiteStrictMode, Path: "/"})
+			w.Header().Set("Location", "/")
+		}
 		w.WriteHeader(303)
 		return
 	}
@@ -336,6 +363,18 @@ func (h *host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.RawQuery != "" && !download && !captionRead {
 		fail(w, 400, "Unexpected query")
 		return
+	}
+	if h.trimOnly && (r.Method == "GET" || r.Method == "HEAD") && r.URL.RawQuery == "" && r.URL.RawPath == "" {
+		// No data, credentials, or state is embedded in these four static
+		// resources. All project/job/media endpoints still require the header.
+		switch r.URL.Path {
+		case "/", "/index.html", "/trim.js", "/trim.css":
+			if f, ok := h.static[r.URL.Path]; ok {
+				w.Header().Set("Content-Type", f.MIME)
+				http.ServeContent(w, r, "", time.Time{}, bytes.NewReader(f.Data))
+				return
+			}
+		}
 	}
 	if !h.authenticated(r) {
 		fail(w, 401, "Open CUT from its one-use local launch link")
@@ -358,6 +397,10 @@ func (h *host) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.mu.Unlock()
 	if stopping && r.Method == "POST" {
 		fail(w, 409, "CUT is closing")
+		return
+	}
+	if h.trimOnly {
+		h.trimRequest(w, r)
 		return
 	}
 	switch {

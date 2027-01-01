@@ -26,7 +26,7 @@ def source_inventory():
             if not regular(p):continue
             rel=p.relative_to(base)
             if any(x.startswith('.') or x in ('node_modules','dist','out','evidence','__pycache__') for x in rel.parts):continue
-            if p.suffix in ('.go','.mod','.sum','.work') or p.name in ('LICENSE','NOTICE') or (prefix=='CUT' and rel.parts[0]=='packaging' and p.suffix in ('.py','.nsi')) or (prefix=='CUT' and rel.parts[0]=='ui' and p.suffix in STATIC and not any('.test.' in x for x in rel.parts)):
+            if p.suffix in ('.go','.mod','.sum','.work') or p.name in ('LICENSE','NOTICE') or (prefix=='CUT' and rel.parts[:2]==('uihost','trimassets') and rel.name in ('index.html','trim.js','trim.css')) or (prefix=='CUT' and rel.parts[0]=='packaging' and p.suffix in ('.py','.nsi')) or (prefix=='CUT' and rel.parts[0]=='ui' and p.suffix in STATIC and not any('.test.' in x for x in rel.parts)):
                 inventory[prefix+'/'+rel.as_posix()]=sha(p)
     if not inventory or 'CUT/go.work' not in inventory or 'CUT/ui/index.html' not in inventory:raise RuntimeError('complete tested source and reviewed suite sibling required')
     return inventory
@@ -82,7 +82,8 @@ def nsis_lists(payload:Path,install:Path,remove:Path):
     install.write_text('\n'.join(entries)+'\n');remove.write_text('\n'.join(deletions)+'\n')
 
 def main():
-    ap=argparse.ArgumentParser();ap.add_argument('--target',choices=TARGETS,required=True);ap.add_argument('--go',type=Path,required=True);ap.add_argument('--out',type=Path,required=True);ap.add_argument('--makensis',type=Path);ap.add_argument('--nsis-dir',type=Path);a=ap.parse_args()
+    ap=argparse.ArgumentParser();ap.add_argument('--target',choices=TARGETS,required=True);ap.add_argument('--go',type=Path,required=True);ap.add_argument('--out',type=Path,required=True);ap.add_argument('--makensis',type=Path);ap.add_argument('--nsis-dir',type=Path);ap.add_argument('--include-windows-trim-shortcut',action='store_true',help='private Windows x64 native qualification installer only');a=ap.parse_args()
+    if a.include_windows_trim_shortcut and (a.target!='windows-amd64' or not a.makensis):ap.error('the separate trim shortcut requires an explicit Windows x64 installer build')
     a.out=a.out.resolve();go=a.go.resolve(strict=True)
     if a.out.exists() or not a.out.parent.is_dir():raise RuntimeError('choose new output directory under existing parent')
     osname,arch,machine=TARGETS[a.target];env={**os.environ,'GOTOOLCHAIN':'local','GOWORK':str(ROOT/'go.work'),'GOPROXY':'off','GOENV':'off','GOOS':osname,'GOARCH':arch,'CGO_ENABLED':'0'}
@@ -109,7 +110,7 @@ def main():
         if osname=='windows' and a.makensis:
             if not a.nsis_dir:raise RuntimeError('explicit NSIS directory required')
             ins,rem=stage/'install.nsh',stage/'remove.nsh';nsis_lists(payload,ins,rem);exe=stage/'CUT-windows-amd64-development-setup.exe';nenv={**os.environ,'NSISDIR':str(a.nsis_dir.resolve(strict=True))}
-            run([a.makensis.resolve(strict=True),'-V2',f'-DRESULT={exe}',f'-DINSTALL_LIST={ins}',f'-DREMOVE_LIST={rem}',ROOT/'packaging/installer.nsi'],nenv)
+            run([a.makensis.resolve(strict=True),'-V2',*(['-DCUT_ENABLE_WINDOWS_TRIM_PILOT'] if a.include_windows_trim_shortcut else []),f'-DRESULT={exe}',f'-DINSTALL_LIST={ins}',f'-DREMOVE_LIST={rem}',ROOT/'packaging/installer.nsi'],nenv)
             if not regular(exe) or exe.read_bytes()[:2]!=b'MZ':raise RuntimeError('NSIS failed to produce Windows installer')
             outputs.append(exe)
         a.out.mkdir();sums=[]

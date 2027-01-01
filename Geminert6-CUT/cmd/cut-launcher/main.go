@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"github.com/geminert6-art/cut/internal/trimtools"
 	"io"
 	"net/url"
 	"os"
@@ -22,6 +23,11 @@ import (
 	"syscall"
 	"time"
 )
+
+type trimReady struct {
+	Scope   string `json:"scope"`
+	Problem string `json:"problem"`
+}
 
 type ready struct {
 	URL    string `json:"url"`
@@ -104,6 +110,10 @@ func launch(ctx context.Context, host, ui, workspace, ffmpeg, ffprobe string, op
 	if ffprobe != "" {
 		args = append(args, "--ffprobe", ffprobe)
 	}
+	return launchHost(ctx, host, args, open, "")
+}
+
+func launchHost(ctx context.Context, host string, args []string, open func(string) error, scope string) error {
 	c := exec.Command(host, args...)
 	configureHost(c)
 	c.Stdin = nil
@@ -144,6 +154,13 @@ func launch(ctx context.Context, host, ui, workspace, ffmpeg, ffprobe string, op
 		stop()
 		return errors.New("CUT could not start within two minutes; check local FFmpeg installation")
 	case e = <-stopped:
+		if scope != "" {
+			result := <-lines
+			var got trimReady
+			if result.err == nil && json.Unmarshal(result.line, &got) == nil && got.Scope == scope && got.Problem != "" {
+				return errors.New(trimtools.Message(got.Problem))
+			}
+		}
 		if e == nil {
 			return errors.New("CUT host stopped before opening the editor")
 		}
@@ -152,6 +169,17 @@ func launch(ctx context.Context, host, ui, workspace, ffmpeg, ffprobe string, op
 		if result.err != nil {
 			stop()
 			return errors.New("CUT host could not start; check FFmpeg and ffprobe, or use the development terminal for diagnostics")
+		}
+		if scope != "" {
+			var got trimReady
+			if json.Unmarshal(result.line, &got) != nil || got.Scope != scope {
+				stop()
+				return errors.New("unexpected trim host readiness")
+			}
+			if got.Problem != "" {
+				stop()
+				return errors.New(trimtools.Message(got.Problem))
+			}
 		}
 		address, err := readyURL(result.line)
 		if err != nil {
@@ -174,6 +202,9 @@ func launch(ctx context.Context, host, ui, workspace, ffmpeg, ffprobe string, op
 	}
 }
 func run() error {
+	if len(os.Args) > 1 && os.Args[1] == "--windows-trim-pilot" {
+		return runWindowsTrimPilot(os.Args[2:])
+	}
 	hostDefault, uiDefault, e := installedPaths()
 	if e != nil {
 		return e

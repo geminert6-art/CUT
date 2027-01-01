@@ -9,16 +9,17 @@ on:
           - windows
           - all
           - linux-long-software
+          - windows-trim-installed
         default: windows
         required: true
 permissions:
   contents: read
 concurrency:
-  group: ${{ inputs.targets == 'linux-long-software' && 'cut-linux-long-software-qualification' || 'cut-desktop-host-qualification' }}
+  group: ${{ inputs.targets == 'windows-trim-installed' && 'cut-windows-trim-installed-host-qualification' || inputs.targets == 'linux-long-software' && 'cut-linux-long-software-qualification' || 'cut-desktop-host-qualification' }}
   cancel-in-progress: true
 jobs:
   host:
-    if: github.repository == 'geminert6-art/CUT' && github.event.repository.private == false && github.actor == github.repository_owner && inputs.targets != 'linux-long-software'
+    if: github.repository == 'geminert6-art/CUT' && github.event.repository.private == false && github.actor == github.repository_owner && inputs.targets != 'linux-long-software' && inputs.targets != 'windows-trim-installed'
     strategy:
       fail-fast: false
       matrix:
@@ -291,3 +292,43 @@ jobs:
           test ! -e "$root"
           test ! -L "$root"
           python3 qa/desktop/long_software_summary.py long "$result" "$result.stderr" "$rc"
+  windows-trim-installed-host:
+    # Separate owner-dispatched mode. It deliberately does not use account
+    # creation/impersonation, ACL rewrites, self-hosted runners, or the existing
+    # core and long test paths as a substitute for installed-host evidence.
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'geminert6-art/CUT' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.targets == 'windows-trim-installed'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      GOTOOLCHAIN: local
+      GOPROXY: 'off'
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONNOUSERSITE: '1'
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Refuse elevated or non-disposable hosted Windows before provisioning
+        shell: pwsh
+        timeout-minutes: 3
+        working-directory: Geminert6-CUT
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & py -3.12 -B qa/windows/hosted_trim_qualification.py --preflight
+          if ($LASTEXITCODE -ne 0) { throw 'Standard disposable Windows/source prerequisite refused; no installer or account changes performed.' }
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Fresh exact private installer build and actual installed-host-only trim gate
+        shell: pwsh
+        working-directory: Geminert6-CUT
+        timeout-minutes: 30
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & py -3.12 -B qa/windows/hosted_trim_qualification.py
+          if ($LASTEXITCODE -ne 0) { throw 'Windows installed-host qualification failed or was refused. No release or native launcher certification.' }

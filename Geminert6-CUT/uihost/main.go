@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/geminert6-art/cut/internal/trimtools"
 	"github.com/geminert6-art/cut/timeline"
 )
 
@@ -82,6 +83,9 @@ func seedFixture(ctx context.Context, t mediaTools, p *project, dir string) erro
 	return e
 }
 func startup() error {
+	if len(os.Args) > 1 && os.Args[1] == "--windows-trim-pilot" {
+		return startWindowsTrimPilot(os.Args[2:])
+	}
 	workspace := flag.String("workspace", "", "new/existing CUT app-private project collection")
 	ui := flag.String("ui-dir", "ui", "explicit installed local UI source directory")
 	fixtureDir := flag.String("fixture-dir", "", "optional exact demo A.mov/B.mov/C.mov (fresh workspace only)")
@@ -168,6 +172,9 @@ func startup() error {
 }
 func main() {
 	if e := startup(); e != nil {
+		if len(os.Args) > 1 && os.Args[1] == "--windows-trim-pilot" {
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"scope": trimtools.Scope, "problem": trimtools.Problem(e)})
+		}
 		fmt.Fprintln(os.Stderr, e)
 		os.Exit(1)
 	}

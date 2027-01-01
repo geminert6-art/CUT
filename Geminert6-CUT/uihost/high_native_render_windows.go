@@ -21,9 +21,9 @@ import (
 const windowsDirectRetain = 32
 const windowsDirectStreams = 4
 
-// Never instantiated by the installed launcher, env, URL or a public flag.
-// Qualification uses this constructor explicitly; the existing native
-// storage-only fixture and all ordinary launchers retain their old gates.
+// Internal qualification only. The opt-in pilot has its own constructor,
+// tool receipt/held handles, collection marker, host, request surface and UI.
+// Ordinary launchers do not use this adapter.
 func newWindowsDirectHighWorkspaceForTests(path string, t mediaTools) (*highWorkspace, error) {
 	if !filepath.IsAbs(t.FFmpeg) || !filepath.IsAbs(t.FFprobe) {
 		return nil, errors.New("explicit native media tools required")

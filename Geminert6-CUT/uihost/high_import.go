@@ -144,6 +144,10 @@ func (h *highWorkspace) startImport(w http.ResponseWriter, r *http.Request, o ma
 		fail(w, 400, "Invalid source receipt or byte ceiling")
 		return
 	}
+	if h.trimPilot && (kind != "video" || size > 4<<20) {
+		fail(w, 400, "One silent MP4 of at most 4 MiB is required")
+		return
+	}
 	name = label(name)
 	if h.native != nil && (kind == "image" || kind == "audio-normalized" || kind == "video-normalized" || kind == "video-normalized-confirm" || h.tools.FFprobe == "" || h.tools.FFmpeg == "") {
 		fail(w, 409, "Native qualification currently accepts only exact video or PCM original imports")
@@ -160,6 +164,13 @@ func (h *highWorkspace) startImport(w http.ResponseWriter, r *http.Request, o ma
 	if h.active == nil || !h.pinned(o) || h.highBusy() || len(h.importRequests) >= 512 {
 		fail(w, 409, "Source selection requires current idle workspace")
 		return
+	}
+	if h.trimPilot {
+		doc, x := h.active.J.Document()
+		if x != nil || !timeline2.PilotShape(doc) || len(doc.Sources) != 0 {
+			fail(w, 409, "Create a new trim project for a different source")
+			return
+		}
 	}
 	used, e := highUsage(h.active)
 	free, x := highFree(h.active.Dir)
@@ -360,7 +371,16 @@ func (h *highWorkspace) verifyImport(j *highImport) {
 				}
 			}
 		} else if j.Kind == "video" {
-			v, x := streammedia.DiscoverDirectVideo(ctx, t.FFprobe, path, timeline2.MaxFrames)
+			var v timeline2.Video
+			var x error
+			if h.trimPilot {
+				v, x = streammedia.DiscoverWindowsTrimVideo(ctx, t.FFprobe, path)
+			} else {
+				v, x = streammedia.DiscoverDirectVideo(ctx, t.FFprobe, path, timeline2.MaxFrames)
+			}
+			if h.trimPilot && x == nil && !timeline2.PilotVideo(&v) {
+				x = errors.New("not an exact silent 720p30 source")
+			}
 			e = x
 			if e == nil {
 				src.Video = &v
@@ -417,7 +437,7 @@ func (h *highWorkspace) verifyImport(j *highImport) {
 			e = ce
 		}
 	}
-	if e == nil && j.native == nil && src.Still == nil {
+	if e == nil && j.native == nil && !h.trimPilot && src.Still == nil {
 		proxyFiles, e = h.prepareProxy(j, src, pcm, hash, norm)
 	}
 	h.mu.Lock()

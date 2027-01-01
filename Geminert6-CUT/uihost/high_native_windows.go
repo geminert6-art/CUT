@@ -41,6 +41,11 @@ func newWindowsHighWorkspaceForTests(path string, t mediaTools) (*highWorkspace,
 	if err != nil {
 		return nil, err
 	}
+	return initWindowsHighCollection(root, path, t, fresh, highMarker)
+}
+
+func initWindowsHighCollection(root *timeline2.WindowsHighStorage, path string, t mediaTools, fresh bool, marker string) (*highWorkspace, error) {
+	var err error
 	c := &windowsHighCollection{root: root, path: path, cache: map[string]*windowsHighProject{}}
 	accepted := false
 	defer func() {
@@ -49,7 +54,7 @@ func newWindowsHighWorkspaceForTests(path string, t mediaTools) (*highWorkspace,
 		}
 	}()
 	if fresh {
-		if err = root.PublishMetadata("FORMAT", []byte(highMarker)); err != nil {
+		if err = root.PublishMetadata("FORMAT", []byte(marker)); err != nil {
 			return nil, err
 		}
 		c.projects, err = root.CreateChild("projects")
@@ -60,7 +65,7 @@ func newWindowsHighWorkspaceForTests(path string, t mediaTools) (*highWorkspace,
 		return nil, err
 	}
 	b, err := readNativeHighMetadata(root, "FORMAT", 128)
-	if err != nil || string(b) != highMarker {
+	if err != nil || string(b) != marker {
 		return nil, errors.New("native high collection marker differs")
 	}
 	if err = c.Check(); err != nil {

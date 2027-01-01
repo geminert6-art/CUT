@@ -1,0 +1,93 @@
+//go:build windows && amd64 && go1.25
+
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"github.com/geminert6-art/cut/internal/trimtools"
+	"github.com/geminert6-art/cut/timeline2"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+func startWindowsTrimPilot(args []string) error {
+	archive, ff, fp, e := trimtools.Arguments(args)
+	if e != nil {
+		return e
+	}
+	env, e := timeline2.OpenWindowsTrimEnvironment(archive, ff, fp)
+	if e != nil {
+		return e
+	}
+	defer env.Close()
+	if !strings.EqualFold(filepath.Base(env.System32), "System32") {
+		return errors.New("verified Windows system directory required")
+	}
+	// This is a separate host process. Do not inherit loader PATH, FFREPORT or
+	// plugin/environment overrides from the launching shell. No fallback search.
+	if e = os.Chdir(env.System32); e != nil {
+		return e
+	}
+	os.Clearenv()
+	for k, v := range map[string]string{"SystemRoot": filepath.Dir(env.System32), "windir": filepath.Dir(env.System32), "PATH": env.System32} {
+		if e = os.Setenv(k, v); e != nil {
+			return e
+		}
+	}
+	t := mediaTools{FFmpeg: env.FFmpeg, FFprobe: env.FFprobe}
+	root := env.Root
+	env.Root = nil // collection owns and closes this handle
+	x, e := initWindowsHighCollection(root, env.Collection, t, env.Fresh, "CUT qualified Windows trim private collection v1\n")
+	if e != nil {
+		return e
+	}
+	x.nativeDirect = &windowsDirectHost{}
+	x.trimPilot = true
+	defer x.close()
+	static, e := trimStatic()
+	if e != nil {
+		return e
+	}
+	l, e := net.Listen("tcp4", "127.0.0.1:0")
+	if e != nil {
+		return e
+	}
+	defer l.Close()
+	app, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	h, e := newHost(nil, nil, t, l.Addr().String(), static)
+	if e != nil {
+		return e
+	}
+	h.High = x
+	h.trimOnly = true
+	h.Stop = stop
+	server := &http.Server{Handler: h, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 90 * time.Second, WriteTimeout: 3 * time.Minute, IdleTimeout: 45 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return app }}
+	if e = json.NewEncoder(os.Stdout).Encode(map[string]string{"url": h.origin + "/?open=" + h.bootstrap, "origin": h.origin, "scope": trimtools.Scope}); e != nil {
+		return e
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		<-app.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		if server.Shutdown(ctx) != nil {
+			server.Close()
+		}
+	}()
+	e = server.Serve(l)
+	stop()
+	<-done
+	if errors.Is(e, http.ErrServerClosed) {
+		return nil
+	}
+	return e
+}

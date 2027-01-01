@@ -40,7 +40,8 @@ type highWorkspace struct {
 	root           string
 	identity       os.FileInfo
 	native         nativeHighCollection
-	nativeDirect   nativeHighDirectHost // explicit internal qualification only
+	trimPilot      bool                 // shipping candidate; set only by the separate opt-in Windows x64 constructor
+	nativeDirect   nativeHighDirectHost // internal qualification or isolated Windows x64 trim app
 	active         *highProject
 	closing        bool
 	previewCancel  context.CancelFunc
@@ -286,6 +287,11 @@ func (h *highWorkspace) load(ctx context.Context, id string) (*highProject, erro
 }
 func (h *highWorkspace) activate(p *highProject) {
 	old := h.active
+	// A pilot download ticket is valid only within its uninterrupted open
+	// project scope. Switching away retires its read pins, not saved media.
+	if h.trimPilot && h.nativeDirect != nil && old != nil && old.Meta.ID != p.Meta.ID {
+		h.nativeDirect.close()
+	}
 	h.active = p
 	if old != nil {
 		old.close()
@@ -441,6 +447,10 @@ func highReadObjectBounded(w http.ResponseWriter, r *http.Request, limit int64) 
 	return object(b)
 }
 func (h *highWorkspace) respond(w http.ResponseWriter) {
+	if h.trimPilot {
+		h.trimRespond(w)
+		return
+	}
 	s, e := h.current()
 	if e != nil {
 		fail(w, 409, "Saved workspace needs reopening")
@@ -449,8 +459,8 @@ func (h *highWorkspace) respond(w http.ResponseWriter) {
 	jsonBody(w, 200, s)
 }
 func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
-	// The test-only native collection is not a Windows render, LUT-file or
-	// preview capability. Reject these routes even if a client posts manually.
+	// Native storage alone is not a renderer, LUT-file or preview capability.
+	// The dedicated trim host routes only its admitted operations here.
 	if h.native != nil {
 		switch r.URL.Path {
 		case "/api/high/render/start", "/api/high/render/cancel":
@@ -555,6 +565,10 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 	o, e := highReadObject(w, r)
 	if e != nil {
 		fail(w, 400, "Invalid bounded JSON command")
+		return
+	}
+	if h.trimPilot && (path == "/api/high/import/start" || path == "/api/high/import/finish" || path == "/api/high/jobs/cancel-request") && (h.active == nil || !h.pinned(o)) {
+		fail(w, 409, "Current protected trim scope required")
 		return
 	}
 	switch path {
@@ -727,7 +741,7 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		c, e := timeline2.ParseCommand(o["command"])
-		if e != nil || c.Op == "add-source" {
+		if e != nil || c.Op == "pilot-trim-v1" || c.Op == "add-source" {
 			fail(w, 400, "Unsupported command; source receipts require verified import")
 			return
 		}
