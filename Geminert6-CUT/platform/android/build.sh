@@ -46,10 +46,21 @@ case "$PAIR_QA" in
     1) [[ "${CUT_ANDROID_WITH_TESTS:-0}" == 1 && "$QA_EDITOR" == 0 && "${CUT_ANDROID_HIGH_FIXTURES:-0}" == 0 ]] || { echo 'Paired AV requires its own disposable base-fixture qualification APK.' >&2;exit 1; };PAIR_BOOL=true ;;
     *) echo 'Unknown paired AV QA flag' >&2;exit 1 ;;
 esac
-printf 'package org.geminert6.cut;\nfinal class HighProfileQaBuild { static final boolean SOFTWARE_EDITOR_QA = %s; static final boolean PAIRED_AV_QA = %s; }\n' "$QA_BOOL" "$PAIR_BOOL" > "$work/gen/org/geminert6/cut/HighProfileQaBuild.java"
+PAIR_EDITOR="${CUT_ANDROID_PAIRED_UI_QA:-0}"
+PAIR_EDITOR_BOOL=false
+case "$PAIR_EDITOR" in
+  0) ;;
+  1) [[ "${CUT_ANDROID_WITH_TESTS:-0}" == 1 && "$PAIR_QA" == 0 && "$QA_EDITOR" == 0 && "${CUT_ANDROID_HIGH_FIXTURES:-0}" == 0 ]] || {
+        echo 'The paired editor requires its own isolated base-fixture test build.' >&2;exit 1; }
+     PAIR_BOOL=true;PAIR_EDITOR_BOOL=true;APP_MANIFEST="$work/paired-editor-manifest.xml"
+     python3 "$HERE/tests/qaapp/paired_editor_manifest.py" app "$HERE/src/main/AndroidManifest.xml" "$APP_MANIFEST" ;;
+  *) echo 'Unknown paired UI flag.' >&2;exit 1 ;;
+esac
+printf 'package org.geminert6.cut;\nfinal class HighProfileQaBuild { static final boolean SOFTWARE_EDITOR_QA = %s; static final boolean PAIRED_AV_QA = %s; static final boolean PAIRED_EDITOR_QA = %s; }\n' "$QA_BOOL" "$PAIR_BOOL" "$PAIR_EDITOR_BOOL" > "$work/gen/org/geminert6/cut/HighProfileQaBuild.java"
 "$BT/aapt2" link -I "$ANDROID_JAR" --manifest "$APP_MANIFEST" --java "$work/gen" --min-sdk-version 28 --target-sdk-version 36 -o "$work/resources.apk" "$work/res.zip"
 mapfile -d '' java_src < <(find "$HERE/src/main/java" "$work/gen" -name '*.java' -print0)
 if [[ "$QA_EDITOR" == 1 ]];then java_src+=("$HERE/tests/qaapp/SoftwareUiFixtureProvider.java");fi
+if [[ "$PAIR_EDITOR" == 1 ]];then java_src+=("$HERE/tests/qaapp/PairEditorActivity.java" "$HERE/tests/qaapp/PairEditorFiles.java" "$HERE/tests/qaapp/PairEditorFixtureProvider.java");fi
 "$JAVA_HOME/bin/javac" --release 8 -cp "$ANDROID_JAR:$work/bridge.jar" -d "$work/java" "${java_src[@]}"
 "$JAVA_HOME/bin/jar" --create --file "$work/app.jar" -C "$work/java" .
 "$BT/d8" --min-api 28 --lib "$ANDROID_JAR" --output "$work/dex" "$work/app.jar" "$work/bridge.jar"
@@ -73,7 +84,7 @@ PY
 unzip -l "$OUT/CUT-android-unsigned.apk" > "$OUT/APK-CONTENTS.txt"
 (cd "$OUT" && sha256sum CUT-android-unsigned.apk > SHA256SUMS.txt)
 if test "${CUT_ANDROID_WITH_TESTS:-0}" = 1; then
-    "$HERE/tests/device/make-fixtures.sh" "$work/fixtures"
+    CUT_ANDROID_PAIRED_AV_QA="$((PAIR_QA | PAIR_EDITOR))" "$HERE/tests/device/make-fixtures.sh" "$work/fixtures"
     mkdir "$work/test-classes" "$work/test-dex"
     q_extra=();q_manifest="$HERE/tests/device/AndroidManifest.xml"
     if [[ "$PAIR_QA" == 1 ]];then
@@ -84,6 +95,10 @@ from pathlib import Path
 s=Path(sys.argv[1]).read_text();assert s.count('</manifest>')==1
 Path(sys.argv[2]).write_text(s.replace('</manifest>',' <instrumentation android:name="org.geminert6.cut.PairedAvQualification" android:targetPackage="org.geminert6.cut" android:label="CUT isolated paired V2 qualification"/>\n</manifest>'))
 PYPAIR
+    fi
+    if [[ "$PAIR_EDITOR" == 1 ]];then
+        q_extra+=("$HERE/tests/device/PairedEditorQualification.java");q_manifest="$work/paired-editor-instrumentation.xml"
+        python3 "$HERE/tests/qaapp/paired_editor_manifest.py" instrumentation "$HERE/tests/device/AndroidManifest.xml" "$q_manifest"
     fi
     "$JAVA_HOME/bin/javac" --release 8 -cp "$ANDROID_JAR:$work/bridge.jar:$work/app.jar" -d "$work/test-classes" "$HERE/tests/device/NativeQualification.java" "$HERE/tests/device/HighProfileNativeQualification.java" "$HERE/tests/device/SoftwareOnlyNativeQualification.java" "$HERE/tests/device/SoftwareUiEditorQualification.java" "${q_extra[@]}"
     "$JAVA_HOME/bin/jar" --create --file "$work/test.jar" -C "$work/test-classes" .

@@ -10,6 +10,7 @@ case "$MODE" in
  r0) RUNNER=org.geminert6.cut.qualification/org.geminert6.cut.NativeQualification ;;
  high-profile) RUNNER=org.geminert6.cut.qualification/org.geminert6.cut.HighProfileNativeQualification ;;
  software-only) RUNNER=org.geminert6.cut.qualification/org.geminert6.cut.SoftwareOnlyNativeQualification ;;
+ software-pair-ui) RUNNER=org.geminert6.cut.qualification/org.geminert6.cut.PairedEditorQualification ;;
  software-pair) RUNNER=org.geminert6.cut.qualification/org.geminert6.cut.PairedAvQualification ;;
  software-ui) RUNNER=org.geminert6.cut.qualification/org.geminert6.cut.SoftwareUiEditorQualification ;;
  *) echo 'Unrecognized fixed Android runner mode.' >&2;exit 1 ;;
@@ -59,6 +60,10 @@ stage guest-preflight
 [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]
 [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
 SDK="$(adb shell getprop ro.build.version.sdk | tr -d '\r')"; [[ "$SDK" =~ ^[0-9]+$ && "$SDK" -ge 28 ]]
+if [[ "$MODE" == software-pair-ui ]];then
+  [[ "$SDK" == 34 && "$(adb shell getprop ro.product.cpu.abi | tr -d '\r')" == x86_64 ]]
+  hw="$(adb shell getprop ro.hardware | tr -d '\r')";[[ "$hw" == ranchu || "$hw" == goldfish ]]
+fi
 done_stage
 stage fresh-target
 # No replacement, data clear or uninstall. If any app already exists the
@@ -93,7 +98,8 @@ fi
 done_stage
 stage capture-instrumentation
 set +e
-timeout 600 "$CUT_QA_ADB" -s "$CUT_QA_SERIAL" shell am instrument -w -r --no-test-api-access "$RUNNER" > "$LOGDIR/instrumentation" 2>&1
+guest_timeout=600;if [[ "$MODE" == software-pair-ui ]];then guest_timeout=1200;fi
+timeout "$guest_timeout" "$CUT_QA_ADB" -s "$CUT_QA_SERIAL" shell am instrument -w -r --no-test-api-access "$RUNNER" > "$LOGDIR/instrumentation" 2>&1
 rc=$?
 set -e
 # The capture step records completion of output collection, not test success.
@@ -103,18 +109,19 @@ record_identity(){
 import json, pathlib, sys
 sdk,app,test,path,mode=sys.argv[1:];p=pathlib.Path(path)/'identity.json'
 data={'androidApi':int(sdk),'appSha256':app,'testSha256':test,'scope':'explicit disposable emulator install and instrumentation only'}
-if mode in ('high-profile','software-only','software-ui','software-pair'):
+if mode in ('high-profile','software-only','software-ui','software-pair','software-pair-ui'):
     data['mode']=mode;data['postApkShaVerified']=True
 with p.open('x') as f:f.write(json.dumps(data,sort_keys=True,indent=2)+'\n')
 PY2
 }
 stage native-result
-if [[ "$MODE" == high-profile || "$MODE" == software-only || "$MODE" == software-ui || "$MODE" == software-pair ]];then
+if [[ "$MODE" == high-profile || "$MODE" == software-only || "$MODE" == software-ui || "$MODE" == software-pair || "$MODE" == software-pair-ui ]];then
   status=0
   PARSER=high_profile_summary.py
   if [[ "$MODE" == software-only ]];then PARSER=software_profile_summary.py;fi
   if [[ "$MODE" == software-ui ]];then PARSER=software_ui_summary.py;fi
   if [[ "$MODE" == software-pair ]];then PARSER=paired_av_summary.py;fi
+  if [[ "$MODE" == software-pair-ui ]];then PARSER=paired_editor_summary.py;fi
   python3 "$HERE/$PARSER" --log "$LOGDIR/instrumentation" --exit-code "$rc" --out "$CUT_QA_REPORT/qualification.json" || status=$?
   # For an actual unsupported/failed result, independently check the exact
   # installed pair digests and record identity before returning nonzero. The
