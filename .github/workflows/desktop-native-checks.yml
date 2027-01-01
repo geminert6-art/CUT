@@ -386,6 +386,50 @@ jobs:
           Invoke-ExactRequiredTest 'TestWindowsCaptionScratchProtectedLeases' 'github.com/geminert6-art/cut/timeline2' './timeline2' 'cut-native-protected-caption-scratch.jsonl'
           Invoke-ExactRequiredTest 'TestWindowsNativeProtectedPairedStyled720p30' 'github.com/geminert6-art/cut/streammedia' './streammedia' 'cut-native-protected-paired-styled.jsonl'
           Write-Host 'Qualified only the isolated protected Windows NTFS caption scratch and linked 720p30 styled-caption/LUT stereo A/V core. No editor route, installed product, hardware, 4K or release claim.'
+      - name: Native Windows protected linked stereo positioning (actual NTFS core)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: Geminert6-CUT
+        timeout-minutes: 12
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $head = & git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA) { throw 'Windows positioned stereo checkout differs from dispatched commit' }
+          $env:GOWORK = Join-Path (Get-Location).Path 'go.work'
+          # Reuse only the already provisioned, checksum-pinned test archive.
+          $root = Join-Path $env:RUNNER_TEMP 'cut-ffmpeg-7.1.1'
+          $archive = Join-Path $root 'ffmpeg.zip'
+          $expected = 'D760E1B3574402ED18B4865851F87D87E73965A982E6453212DF8621FED1C508'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -cne $expected) { throw 'Windows positioned stereo media archive digest differs' }
+          $bin = Join-Path $root 'ffmpeg-7.1.1-full_build\bin'
+          $env:CUT_TEST_FFMPEG = Join-Path $bin 'ffmpeg.exe'
+          $env:CUT_TEST_FFPROBE = Join-Path $bin 'ffprobe.exe'
+          foreach ($tool in @($env:CUT_TEST_FFMPEG,$env:CUT_TEST_FFPROBE)) {
+            if (![IO.Path]::IsPathFullyQualified($tool) -or !(Test-Path -LiteralPath $tool -PathType Leaf)) { throw 'Pinned absolute positioned stereo tool missing' }
+            $lines = @(& $tool -version)
+            $rc = $LASTEXITCODE
+            $name = [IO.Path]::GetFileNameWithoutExtension($tool)
+            if ($rc -ne 0 -or $lines.Count -lt 1 -or -not ($lines[0].StartsWith("$name version 7.1.1"))) { throw 'Pinned positioned stereo version differs' }
+          }
+          $name = 'TestWindowsNativeProtectedPairedStereoPosition720p30'
+          $package = 'github.com/geminert6-art/cut/streammedia'
+          $proof = Join-Path $env:RUNNER_TEMP 'cut-native-protected-paired-stereo-position.jsonl'
+          & go test -json -count=1 -short=false -race -timeout 8m -run '^TestWindowsNativeProtectedPairedStereoPosition720p30$' ./streammedia > $proof
+          $rc = $LASTEXITCODE
+          if ($rc -ne 0) { Get-Content -LiteralPath $proof; throw 'Windows protected stereo positioning core failed' }
+          $events = @(Get-Content -LiteralPath $proof | ForEach-Object { $_ | ConvertFrom-Json -ErrorAction Stop })
+          $runs = @($events | Where-Object { $_.Action -ceq 'run' })
+          $passes = @($events | Where-Object { $_.Action -ceq 'pass' -and $_.Test })
+          $suite = @($events | Where-Object { $_.Action -ceq 'pass' -and $_.Package -ceq $package -and !($_.Test) })
+          $bad = @($events | Where-Object { $_.Action -cin @('skip','fail','build-fail') })
+          if ($runs.Count -ne 1 -or $runs[0].Test -cne $name -or $runs[0].Package -cne $package -or
+              $passes.Count -ne 1 -or $passes[0].Test -cne $name -or $passes[0].Package -cne $package -or
+              $suite.Count -ne 1 -or $bad.Count -ne 0) {
+            Get-Content -LiteralPath $proof
+            throw 'Exact non-skipped Windows protected stereo positioning and package pass not observed'
+          }
+          Get-Content -LiteralPath $proof
+          Write-Host 'Qualified only the isolated protected Windows linked 720p30 horizontal stereo-position core. No host, launcher, installed, Dolby, HRTF, UHD or hardware claim.'
       - name: Native protected Windows restricted Effects Room backend (actual host)
         if: runner.os == 'Windows'
         shell: pwsh
