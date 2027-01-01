@@ -21,7 +21,7 @@ bash "$here/run-emulator-gate.sh"
 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$here" python3 - "$summary" <<'PY'
 from pathlib import Path
 import sys,json,os
-from paired_editor_summary import STAGES,trace_complete
+from paired_editor_summary import successful_evidence,trace_complete
 a=Path(sys.argv[1]);d=a/'instrumentation'
 def read(p):return json.loads(p.read_text())
 s=read(a/'signed.json'); i=read(d/'identity.json');g=read(d/'qualification.json')
@@ -29,9 +29,7 @@ guard=all([s.get("pairedUiQaBuild") is True,s.get("pairedUiFixtureProviderPrivat
      s.get("pairedUiInstrumentationRunner")=="org.geminert6.cut.qualification/org.geminert6.cut.PairedEditorQualification",s.get("sameDisposableSigner") is True,
      s.get("appSha256")==i.get("appSha256")==os.environ["CUT_QA_APP_SHA256"],s.get("testSha256")==i.get("testSha256")==os.environ["CUT_QA_TEST_SHA256"],
      read(a/'base-fixtures.json').get("passed") is True,i.get("androidApi")==34,i.get("mode")=="software-pair-ui",i.get("postApkShaVerified") is True,
-     trace_complete((d/'steps.tsv').read_text()),g.get("passed") is True,g.get("stages")==dict.fromkeys(STAGES,"passed"),
-     g.get("picker")=="synthetic-result",g.get("guestLane")=="SOFTWARE_ONLY",g.get("decodedFrames")==40,g.get("decodedStereoPairs")==64000,
-     all(g.get(k) is False for k in ("realSystemPickerQualified","ordinaryEditorQualified","hardwareQualified","physicalDeviceQualified","uhd240Qualified"))])
+     trace_complete((d/'steps.tsv').read_text()),successful_evidence(g)])
 if not guard:raise SystemExit("Incomplete host/guest provenance; private paired editor NOT qualified.")
 with (a/'private-editor-result.json').open("x") as f:json.dump({"passed":True,"scope":"private paired-editor widgets, synthetic picker result, API34 x86_64 software only","hostOrderedSteps":10,"guest":g,"appSha256":s["appSha256"],"testSha256":s["testSha256"]},f,indent=2);f.write("\n")
 PY

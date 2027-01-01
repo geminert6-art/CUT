@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Typeface;
+import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.CancellationSignal;
@@ -37,7 +38,7 @@ public final class PairEditorActivity extends Activity{
     private boolean dead,busy,ready,setting,previewing,stale;private int waiting,previewGeneration;
     private TextView note,selection,clock,previewNote;private EditText from,to;private VideoView video;
     private Button enter,open,projects,apply,render,preview,stopPreview,save,discard,cancel;
-    private LinearLayout body;
+    private LinearLayout body;private AlertDialog discardDialog;
     interface Work<T>{T get()throws Exception;}interface Done<T>{void set(T r)throws Exception;}
     private <T> void job(String label,Work<T> task,Done<T> done){
         if(dead||busy)return;endPreview();busy=true;stop.set(false);documents=new CancellationSignal();note.setText(label);sync();
@@ -142,28 +143,74 @@ public final class PairEditorActivity extends Activity{
     }
     private void trim(){long[] r=range();if(r==null||pending!=null)return;String rev=state.optString("revision");HighPairProject p=project;
         job("Saving one selection for video and stereo…",()->{NativeMedia.check(stop);return new JSONObject(p.trim(rev,r[0],r[1]));},s->{state=s;fields();note.setText("Exact linked selection saved.");});}
-    private void render(){if(project==null||pending!=null)return;String rev=state.optString("revision");HighPairProject p=project;
+    private static final class RenderReply{
+        final JSONObject receipt;final String problem;
+        RenderReply(JSONObject j,String m){receipt=j;problem=m;}
+    }
+    // Software-only paired jobs are serialized. If a durable receipt exists but
+    // cannot be reverified, block edits instead of presenting a fresh-render UI.
+    // Enter again (or reopen) to recover. A mere .new is not a durable receipt.
+    private void render(){if(project==null||pending!=null||!ready)return;String rev=state.optString("revision");HighPairProject p=project;
         job("Rendering with named software AVC + AAC codecs; independently decoding output…",()->{
-            if(PairEditorFiles.read(area)!=null)throw new IOException("A previous result must be reopened before rendering.");
-            HighPairNative.Output o=HighPairNative.render(this,p,rev,stop);try{return PairEditorFiles.keep(root,area,p,o,stop);}
-            catch(Exception e){if(PairEditorFiles.read(area)==null)PairEditorFiles.removeGenerated(root,o.file);throw e;}
-        },j->{pending=j;stale=false;note.setText("Both tracks rendered and independently verified. Preview or save a new copy.");});}
+            HighPairNative.Output output=null;
+            try{
+                if(PairEditorFiles.read(area)!=null)throw new IOException("A previous result must be reopened before rendering.");
+                output=HighPairNative.render(this,p,rev,stop);
+                return new RenderReply(PairEditorFiles.keep(root,area,p,output,stop),null);
+            }catch(Exception e){
+                JSONObject durable;
+                try{durable=PairEditorFiles.read(area);}
+                catch(Exception uncertain){return new RenderReply(null,"Private receipt could not be read; no result was removed.");}
+                if(durable!=null){
+                    try{PairEditorFiles.verify(root,p,durable,new AtomicBoolean(false));return new RenderReply(durable,null);}
+                    catch(Exception uncertain){return new RenderReply(null,"A retained private receipt needs reopen or review before editing.");}
+                }
+                if(output!=null)PairEditorFiles.removeGenerated(root,output.file);
+                throw e;
+            }
+        },reply->{
+            if(reply.problem!=null){ready=false;pending=null;stale=false;note.setText(reply.problem+" Enter paired software lab again to recover.");}
+            else{pending=reply.receipt;stale=false;note.setText("Both tracks rendered and independently verified. Preview or save a new copy.");}
+        });
+    }
     private void endPreview(){previewGeneration++;previewing=false;if(video!=null){try{video.stopPlayback();}catch(Exception ignored){}video.setVisibility(View.GONE);}
         if(previewNote!=null)previewNote.setText("Finished MP4 only · Android playback · stereo depends on your output. Not exact live monitoring or export proof.");}
+    private void confirmPlayback(int generation,String proof){
+        if(generation==previewGeneration&&previewing&&!dead)
+            previewNote.setText("Playing verified paired MP4 · "+proof+" observed · Android playback, not a frame-accurate monitor.");
+    }
+    private void observePlayback(int generation,int previous){
+        main.postDelayed(()->{
+            if(generation!=previewGeneration||!previewing||dead)return;
+            try{int now=video.getCurrentPosition();
+                if(video.isPlaying()&&now>previous&&previous>=0){confirmPlayback(generation,"media-clock advance");return;}
+                observePlayback(generation,now);
+            }catch(Exception ignored){/* First-frame event may still prove playback. */}
+        },40);
+    }
     private void preview(){HighPairProject p=project;JSONObject j=pending;if(j==null)return;
         job("Rechecking the finished pair…",()->PairEditorFiles.verify(root,p,j,stop),f->{final int generation=++previewGeneration;previewing=true;video.setVisibility(View.VISIBLE);
             video.setOnErrorListener((m,x,y)->{if(generation==previewGeneration){endPreview();note.setText("Playback unavailable; verified private output retained.");sync();}return true;});
             video.setOnCompletionListener(m->{if(generation==previewGeneration){endPreview();sync();}});
-            video.setOnPreparedListener(m->{if(generation!=previewGeneration||dead)return;m.setVolume(1f,1f);video.start();previewNote.setText("Playing verified paired MP4 · Android playback, not a frame-accurate monitor.");});
+            video.setOnInfoListener((m,what,extra)->{
+                if(what==MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START)confirmPlayback(generation,"first displayed-frame event");return false;
+            });
+            video.setOnPreparedListener(m->{if(generation!=previewGeneration||dead)return;
+                m.setVolume(1f,1f);previewNote.setText("Starting private paired playback; waiting for presentation evidence.");video.start();
+                observePlayback(generation,-1);
+            });
             video.setVideoPath(f.getPath());note.setText("Opening private paired output for playback.");});}
     private boolean clear(JSONObject j)throws Exception{File f=PairEditorFiles.file(root,j);PairEditorFiles.receipt(area).delete();if(PairEditorFiles.read(area)!=null)throw new IOException("No private cleanup performed: receipt still present.");
         try{PairEditorFiles.removeGenerated(root,f);return true;}catch(Exception e){return false;}}
     private void publish(Uri uri){JSONObject j=pending;HighPairProject p=project;
         job("Writing a new file; CUT will reopen it and compare every byte…",()->{PairEditorFiles.copyVerified(getContentResolver(),uri,root,p,j,stop,documents);
             return clear(j);},clean->{pending=null;stale=false;note.setText("Saved and verified destination read-back. Source unchanged."+(clean?"":" A private temporary file could not be removed."));});}
-    private void discard(){JSONObject j=pending;HighPairProject p=project;new AlertDialog.Builder(this).setTitle("Discard this rendered copy?")
+    // Same QA-only Activity: instrumentation presses the real visible dialog
+    // buttons. No destructive action is exposed via Intent or test provider.
+    AlertDialog discardDialogForQa(){return discardDialog;}
+    private void discard(){JSONObject j=pending;discardDialog=new AlertDialog.Builder(this).setTitle("Discard this rendered copy?")
             .setMessage("The original, embedded stereo and saved trim stay intact.").setNegativeButton("Keep",null)
-            .setPositiveButton("Discard render",(d,n)->job("Discarding only the generated copy…",()->{PairEditorFiles.verifyBytes(root,j,stop);return clear(j);},clean->{pending=null;stale=false;note.setText(clean?"Private render discarded. Source and trim unchanged.":"Receipt cleared; a private temporary file could not be removed. Source and trim unchanged.");})).show();}
+            .setPositiveButton("Discard render",(d,n)->job("Discarding only the generated copy…",()->{PairEditorFiles.verifyBytes(root,j,stop);return clear(j);},clean->{pending=null;stale=false;note.setText(clean?"Private render discarded. Source and trim unchanged.":"Receipt cleared; a private temporary file could not be removed. Source and trim unchanged.");})).create();discardDialog.setOnDismissListener(d->discardDialog=null);discardDialog.show();}
     @Override protected void onStop(){endPreview();sync();super.onStop();}
     @Override protected void onDestroy(){dead=true;stop.set(true);documents.cancel();endPreview();main.removeCallbacksAndMessages(null);super.onDestroy();}
 }

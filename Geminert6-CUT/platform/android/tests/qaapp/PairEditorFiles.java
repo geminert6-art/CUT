@@ -27,7 +27,11 @@ final class PairEditorFiles {
     }
     static JSONObject read(File store)throws Exception{
         AtomicFile a=receipt(store);File base=a.getBaseFile();
-        if(!base.exists()&&!new File(base+".bak").exists()&&!new File(base+".new").exists())return null;
+        // A lone .new is an interrupted *first* write, not an AtomicFile commit.
+        // Never read, adopt, or interpret its bytes as a pending result. The
+        // next startWrite may replace it; the abandoned generated MP4 is not
+        // removed here without a committed receipt identifying it.
+        if(!base.exists()&&!new File(base+".bak").exists())return null;
         try(InputStream stream=a.openRead();ByteArrayOutputStream b=new ByteArrayOutputStream()){
             byte[] v=new byte[1024];for(int n;(n=stream.read(v))!=-1;){need(n>0&&b.size()+n<=3072);b.write(v,0,n);}
             return new JSONObject(new String(b.toByteArray(),StandardCharsets.UTF_8));
@@ -57,6 +61,10 @@ final class PairEditorFiles {
                 &&j.getLong("first")==s.getLong("first")&&j.getLong("end")==s.getLong("end")&&j.getLong("frames")==s.getLong("outputFrames")&&j.getLong("samples")==s.getLong("outputSamples"));
         p.files(j.getString("rev"));return verifyBytes(root,j,stop);
     }
+    // Same-process, one-shot instrumentation of the actual commit boundary.
+    // Only this disposable QA source set defines it; no Intent, provider,
+    // preference or external caller accesses it. Never skips any proof.
+    static final AtomicBoolean STOP_AT_COMMITTED_BOUNDARY_FOR_QA=new AtomicBoolean();
     static JSONObject keep(File root,File store,HighPairProject p,HighPairNative.Output o,AtomicBoolean stop)throws Exception{
         JSONObject s=new JSONObject(p.state());
         JSONObject j=new JSONObject().put("v",1).put("dir",o.file.getParentFile().getName()).put("id",s.getString("id")).put("src",s.getString("originalSha"))
@@ -64,7 +72,12 @@ final class PairEditorFiles {
             .put("samples",o.samples).put("sha",o.sha).put("bytes",o.file.length());
         need(verify(root,p,j,stop).equals(o.file)&&read(store)==null);AtomicFile a=receipt(store);
         FileOutputStream out=a.startWrite();try{out.write(j.toString().getBytes(StandardCharsets.UTF_8));NativeMedia.check(stop);a.finishWrite(out);out=null;}finally{if(out!=null)a.failWrite(out);}
-        JSONObject reopened=read(store);need(reopened!=null&&reopened.toString().equals(j.toString()));verify(root,p,reopened,stop);return reopened;
+        if(STOP_AT_COMMITTED_BOUNDARY_FOR_QA.getAndSet(false))stop.set(true);
+        // Cancellation after finishWrite cannot undo an atomic commit. Finish
+        // the bounded readback without the job's cancel flag. Closing the Activity
+        // doesn't interrupt this single serialized worker either.
+        JSONObject reopened=read(store);need(reopened!=null&&reopened.toString().equals(j.toString()));
+        verify(root,p,reopened,new AtomicBoolean(false));return reopened;
     }
     static void removeGenerated(File root,File file)throws Exception{
         JSONObject locator=new JSONObject().put("dir",file.getParentFile().getName());need(file.equals(file(root,locator)));
