@@ -20,16 +20,28 @@ type SelectedVideo struct {
 	Width, Height int
 	Clock         Clock
 }
+
+// Keep the backing buffer private: all stdout transfers, including io.Copy's
+// optional fast paths, must go through Write. Never grow capacity beyond limit.
 type limitedCapture struct {
-	bytes.Buffer
+	buf   []byte
 	limit int
 }
 
+func (w *limitedCapture) Len() int      { return len(w.buf) }
+func (w *limitedCapture) Bytes() []byte { return w.buf[:len(w.buf):len(w.buf)] }
 func (w *limitedCapture) Write(p []byte) (int, error) {
-	if len(p) > w.limit-w.Len() {
+	if w.limit < 0 || w.Len() > w.limit || len(p) > w.limit-w.Len() {
 		return 0, errors.New("stream media: metadata output limit")
 	}
-	return w.Buffer.Write(p)
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if w.buf == nil {
+		w.buf = make([]byte, 0, w.limit)
+	}
+	w.buf = append(w.buf, p...)
+	return len(p), nil
 }
 func localMOVArgs(file string, raw bool) []string {
 	a := []string{"-protocol_whitelist", "file,pipe", "-format_whitelist", "mov", "-f", "mov", "-enable_drefs", "0", "-use_absolute_path", "0"}
