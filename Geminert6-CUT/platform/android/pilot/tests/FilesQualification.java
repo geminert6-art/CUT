@@ -247,9 +247,36 @@ public final class FilesQualification extends Instrumentation {
         try{if(!actionable(n)||!n.performAction(AccessibilityNodeInfo.ACTION_CLICK))throw new ProbeFailure("click-not-performed");}
         finally{n.recycle();}
     }
+    private PickerCancellation.Window pickerWindow(){
+        String window=safeWindow();
+        if("documentsui".equals(window))return PickerCancellation.Window.DOCUMENTSUI;
+        if("target".equals(window))return PickerCancellation.Window.TARGET;
+        if("other".equals(window))return PickerCancellation.Window.OTHER;
+        return PickerCancellation.Window.UNAVAILABLE;
+    }
     private void backToLab()throws Exception{
-        step="picker-cancel";need(pkg(DOCS)&&ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK));
-        step="picker-return";await(()->pkg(TARGET),15000);
+        step="picker-cancel";
+        // Explicit cancellation alone. The platform may consume Back to
+        // leave a folder or dismiss its own UI before returning to CUT.
+        PickerCancellation.Result result=PickerCancellation.cancel(new PickerCancellation.Driver(){
+            public PickerCancellation.Window active(){return pickerWindow();}
+            public boolean backOnlyInDocumentsUi(){
+                step="picker-cancel";return pkg(DOCS)&&ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
+            }
+            public PickerCancellation.Window observeAfterBack(){
+                step="picker-cancel-return";long end=SystemClock.elapsedRealtime()+2500;
+                do{
+                    waitForIdleSync();PickerCancellation.Window current=pickerWindow();
+                    if(current==PickerCancellation.Window.TARGET||current==PickerCancellation.Window.OTHER)return current;
+                    SystemClock.sleep(80);
+                }while(SystemClock.elapsedRealtime()<end);
+                return pickerWindow();
+            }
+        });
+        if(result==PickerCancellation.Result.UNEXPECTED_WINDOW)throw new ProbeFailure("cancel-unexpected-window");
+        if(result==PickerCancellation.Result.BACK_REFUSED)throw new ProbeFailure("cancel-back-refused");
+        if(result==PickerCancellation.Result.EXHAUSTED)throw new ProbeFailure("cancel-exhausted");
+        need(result==PickerCancellation.Result.RETURNED&&pkg(TARGET));
     }
     private void folder()throws Exception{
         step="picker-open";await(()->pkg(DOCS),15000);need(pkg(DOCS));
@@ -260,7 +287,19 @@ public final class FilesQualification extends Instrumentation {
     private void open(String tag,String member)throws Exception{
         step="picker-button";button(lab,tag,false);step="picker-open";await(()->pkg(DOCS),15000);
         if(member==null){backToLab();step="picker-cancel-status";status("Picker cancelled",15000);return;}
-        folder();step="picker-file";documentTap(member);step="picker-return";await(()->pkg(TARGET),20000);
+        folder();step="picker-file";documentTap(member);step="picker-selection-return";await(()->pkg(TARGET),20000);
+    }
+    // Diagnostic observation only after an actual Save return timeout.
+    // Never press a replace/overwrite confirmation, never infer success.
+    private String saveReturnReason(){
+        try{
+            if(pkg(DOCS)){
+                if(visible(DOCS,"Replace","REPLACE","Overwrite","OVERWRITE"))return "save-replace-action-visible";
+                AccessibilityNodeInfo editable=unique(DOCS,true);
+                if(editable!=null){editable.recycle();if(visible(DOCS,"Save","SAVE"))return "save-form-visible";}
+            }
+        }catch(Throwable ignored){}
+        return "timeout";
     }
     private void create(String name)throws Exception{
         step="picker-button";button(lab,"save",false);folder();step="save-filename";
@@ -270,7 +309,9 @@ public final class FilesQualification extends Instrumentation {
             need(box.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT,b));}
         finally{box.recycle();}
         await(()->{AccessibilityNodeInfo n=unique(DOCS,true);if(n==null)return false;try{return equal(n.getText(),name);}finally{n.recycle();}},10000);
-        step="save-click";tap(DOCS,"Save","SAVE");step="picker-return";await(()->pkg(TARGET),20000);
+        step="save-click";tap(DOCS,"Save","SAVE");step="save-create-return";
+        try{await(()->pkg(TARGET),20000);}
+        catch(ProbeFailure e){if("timeout".equals(e.reason))throw new ProbeFailure(saveReturnReason());throw e;}
         step="save-verified-status";status("Saved and verified new graded MP4",120000);
     }
     private void launchDesk()throws Exception{

@@ -8,9 +8,10 @@ out=$1;here="$(cd -- "$(dirname -- "$0")" && pwd -P)"
 mkdir -m 700 "$out";w="$(mktemp -d)";trap 'rm -rf -- "$w"' EXIT
 jar="$ANDROID_HOME/platforms/android-36/android.jar"
 mkdir "$w/classes" "$w/dex" "$w/host"
-"$JAVA_HOME/bin/javac" --release 8 -d "$w/host" "$here/DocumentRowSelection.java" "$here/DocumentRowSelectionHostTest.java"
+"$JAVA_HOME/bin/javac" --release 8 -d "$w/host" "$here/DocumentRowSelection.java" "$here/DocumentRowSelectionHostTest.java" "$here/PickerCancellation.java" "$here/PickerCancellationHostTest.java"
 "$JAVA_HOME/bin/java" -cp "$w/host" org.geminert6.cut.colorpilot.qualification.DocumentRowSelectionHostTest
-"$JAVA_HOME/bin/javac" --release 8 -cp "$jar" -d "$w/classes" "$here/FilesQualification.java" "$here/DocumentRowSelection.java"
+"$JAVA_HOME/bin/java" -cp "$w/host" org.geminert6.cut.colorpilot.qualification.PickerCancellationHostTest
+"$JAVA_HOME/bin/javac" --release 8 -cp "$jar" -d "$w/classes" "$here/FilesQualification.java" "$here/DocumentRowSelection.java" "$here/PickerCancellation.java"
 "$JAVA_HOME/bin/jar" --create --file "$w/test.jar" -C "$w/classes" .
 "$ANDROID_BUILD_TOOLS/d8" --min-api 28 --lib "$jar" --output "$w/dex" "$w/test.jar"
 "$ANDROID_BUILD_TOOLS/aapt2" link -I "$jar" --manifest "$here/AndroidManifest.xml" --min-sdk-version 28 --target-sdk-version 36 -o "$w/resource.apk"

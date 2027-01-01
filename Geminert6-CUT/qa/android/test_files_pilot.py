@@ -121,12 +121,19 @@ class FilesPilotTest(unittest.TestCase):
         for alternate in (detail.replace(STAGES[2],STAGES[3]),detail.replace("timeout","secret-payload"),detail+" raw=uri",detail.replace("window=target","window=other.app")):
             result=parse("\n".join(bad[:-2]+[alternate]+bad[-2:]),0);self.assertFalse(result["passed"]);self.assertIsNone(result["failureDiagnostic"])
         self.assertIsNone(parse("\n".join(bad[:-2]+[detail,detail]+bad[-2:]),0)["failureDiagnostic"])
+        # Distinguish actual cancel navigation from actual Save click return;
+        # seeing a replace action is a failure diagnostic, not an acceptance.
+        prefix=rows[:1+STAGES.index("1d-half-save")]
+        for step,reason in (("picker-cancel-return","cancel-exhausted"),("save-create-return","save-replace-action-visible"),("save-create-return","save-form-visible")):
+            log=prefix+[PREFIX+"stage=1d-half-save result=failed",PREFIX+"failure stage=1d-half-save step="+step+" reason="+reason+" status=recovered-output window=documentsui",PREFIX+"overall=failed","INSTRUMENTATION_CODE: 0"]
+            result=parse("\n".join(log),0);self.assertFalse(result["passed"]);self.assertEqual(result["failureDiagnostic"]["step"],step);self.assertEqual(result["failureDiagnostic"]["reason"],reason)
+
     def test_diagnostic_vocab_matches_fixed_guest_source(self):
         import re
         src=(TESTS/"FilesQualification.java").read_text()
         steps=set(re.findall(r'\bstep="([a-z0-9-]+)"',src))
         self.assertEqual(steps,set(STEPS))
-        reasons=set(re.findall(r'new ProbeFailure\("([a-z0-9-]+)"\)',src))|set(re.findall(r'reason\[0\]="([a-z0-9-]+)"',src))|set(re.findall(r'documentWaitReason="([a-z0-9-]+)"',src))|{"button-unavailable","unexpected-exception","ambiguous-directory-list","directory-list-not-observed"}
+        reasons=set(re.findall(r'new ProbeFailure\("([a-z0-9-]+)"\)',src))|set(re.findall(r'reason\[0\]="([a-z0-9-]+)"',src))|set(re.findall(r'documentWaitReason="([a-z0-9-]+)"',src))|{"button-unavailable","unexpected-exception","ambiguous-directory-list","directory-list-not-observed","save-replace-action-visible","save-form-visible"}
         self.assertEqual(reasons,set(REASONS))
         body=src[src.index("private static String statusCategory"):src.index("private String safeStatus")]
         self.assertEqual(set(re.findall(r'return "([a-z0-9-]+)"',body)),set(STATUSES))
@@ -155,6 +162,16 @@ class FilesPilotTest(unittest.TestCase):
         self.assertNotIn("tap(DOCS,FOLDER)",src);self.assertNotIn("tap(DOCS,member)",src)
         self.assertIn("FLAG_REPORT_VIEW_IDS",src);self.assertNotIn("dispatchGesture(",src)
         self.assertIn('throw new ProbeFailure("ambiguous-document-row")',src)
+        self.assertIn("PickerCancellation.cancel(new PickerCancellation.Driver()",src)
+        self.assertIn("pkg(DOCS)&&ui.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)",src)
+        self.assertIn('if(member==null){backToLab();step="picker-cancel-status";status("Picker cancelled",15000);return;}',src)
+        self.assertIn('step="save-cancel-controls";need(enabled("save"))',src)
+        self.assertIn('step="picker-selection-return";await(()->pkg(TARGET),20000)',src)
+        self.assertIn('step="save-click";tap(DOCS,"Save","SAVE");step="save-create-return"',src)
+        self.assertIn('step="save-verified-status";status("Saved and verified new graded MP4",120000)',src)
+        self.assertNotIn('tap(DOCS,"Replace"',src);self.assertNotIn('tap(DOCS,"Overwrite"',src)
+        self.assertIn('public boolean backOnlyInDocumentsUi()',src)
+        self.assertIn('MAX_BACK_ACTIONS=6',(TESTS/"PickerCancellation.java").read_text())
         self.assertIn('status("does not match the explicitly chosen LUT type",30000)',src)
         self.assertIn('step="refusal-controls";need(!enabled("apply")&&!enabled("render"))',src)
     def test_actual_trace_refuses_missing_or_duplicated(self):

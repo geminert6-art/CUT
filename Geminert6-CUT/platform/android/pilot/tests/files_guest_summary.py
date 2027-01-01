@@ -3,12 +3,12 @@ import argparse,json,pathlib,re
 STAGES=("opt-in","actual-chooser-cancel","local-source","wrong-kind-refused","nonunit-refused","1d-half-save","1d-full-save","3d-half-save","3d-full-save","desk-reopen","cleanup")
 PREFIX="CUT_FILES_PILOT_V1 "
 STEPS=("stage-entry","desk-launch","desk-ready","pilot-entry","pilot-confirm","pilot-resume","pilot-enter","pilot-ready","opt-in-controls",
-    "picker-button","picker-open","picker-cancel","picker-return","picker-cancel-status","picker-drawer","picker-root","picker-folder","picker-file",
+    "picker-button","picker-open","picker-cancel","picker-cancel-return","picker-selection-return","picker-cancel-status","picker-drawer","picker-root","picker-folder","picker-file",
     "source-cancel-controls","source-import-status","source-import-controls","refusal-status","refusal-controls","grade-selected-status","grade-strength",
     "grade-apply","grade-saved-status","grade-saved-controls","grade-reopen-controls","lab-close","render-start","render-cancel","render-cancel-status",
-    "render-verified-status","render-controls","render-reopen-status","render-reopen-controls","save-cancel-controls","save-filename","save-click","save-verified-status",
+    "render-verified-status","render-controls","render-reopen-status","render-reopen-controls","save-cancel-controls","save-filename","save-click","save-create-return","save-verified-status",
     "saved-controls","desk-reopen-controls","desk-close")
-REASONS=("contract","timeout","button-unavailable","button-offscreen","click-not-performed","tree-bound","ambiguous-widget","widget-disappeared","unexpected-exception","ambiguous-directory-list","directory-list-not-observed","ambiguous-document-row","document-row-not-actionable","document-row-not-observed")
+REASONS=("contract","timeout","button-unavailable","button-offscreen","click-not-performed","tree-bound","ambiguous-widget","widget-disappeared","unexpected-exception","ambiguous-directory-list","directory-list-not-observed","ambiguous-document-row","document-row-not-actionable","document-row-not-observed","cancel-unexpected-window","cancel-back-refused","cancel-exhausted","save-replace-action-visible","save-form-visible")
 STATUSES=("unavailable","wrong-kind","invalid-one-d","invalid-three-d","document-refused","authority-refused","provider-unverified","grant-refused",
     "protected-contract-refused","curve-classifier-refused","other-stop","picker-cancelled","source-imported","validated-one-d","validated-three-d",
     "validating-curve","importing","saving-grade","grade-saved","rendering","cancelling","render-verified","recovered-output","recovered-grade","publishing",
