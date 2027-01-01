@@ -40,10 +40,11 @@ def fixture(w):
         "-movflags","+write_colr","-video_track_timescale","90000","-c:a","aac","-ar","48000","-ac","2","-b:a","160k",CHART],
         input=bytes(pixels),cwd=w,timeout=60,check=True)
 
-def renderargs(look):
+def renderargs(look,filename="amber-print.cube"):
+    need(filename in ("amber-print.cube","amber-half.cube"),"fixed oracle filenames only")
     vf="trim=start_frame=8:end_frame=48,setpts=PTS-STARTPTS"
     if look:
-        vf+=",scale=in_color_matrix=bt709:in_range=tv:out_range=pc,format=gbrp,lut1d=file=amber-print.cube:interp=linear,scale=in_range=pc:out_color_matrix=bt709:out_range=tv"
+        vf+=",scale=in_color_matrix=bt709:in_range=tv:out_range=pc,format=gbrp,lut1d=file="+filename+":interp=linear,scale=in_range=pc:out_color_matrix=bt709:out_range=tv"
     return [*BASE,*MOV,"-i",CHART,"-map","0:v:0","-an","-vf",vf+",format=yuv420p","-fps_mode","passthrough","-threads","1","-f","rawvideo","pipe:1"]
 
 def sample(frame):
@@ -56,10 +57,10 @@ def sample(frame):
                 a=sum(frame[off+(row+j)*pw+col+i] for j in (-2,-1,0,1) for i in (-2,-1,0,1))
                 result.append((a+8)//16)
     return bytes(result)
-def reference(w,look):
+def reference(w,look,filename="amber-print.cube"):
     # stdout bounded by exact 40 frames; process each before reading another.
     sig=bytearray()
-    with subprocess.Popen(renderargs(look),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,cwd=w) as p:
+    with subprocess.Popen(renderargs(look,filename),stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,cwd=w) as p:
         try:
             for _ in range(F):
                 raw=p.stdout.read(N);need(len(raw)==N,"incomplete independent 720p frame")

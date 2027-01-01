@@ -75,9 +75,10 @@ PAIRED_EDITOR_RUNNER = "org.geminert6.cut.PairedEditorQualification"
 
 LOOK_RUNNER = "org.geminert6.cut.PairedLookQualification"
 
-def validate_instrumentation(xml,paired_av=False,paired_ui=False,look=False):
-    require(sum(map(bool,(paired_av,paired_ui,look)))<=1,"separate paired runner identities required")
-    expected = NATIVE_RUNNERS | ({PAIRED_RUNNER} if paired_av else set()) | ({PAIRED_EDITOR_RUNNER} if paired_ui else set()) | ({LOOK_RUNNER} if look else set())
+LOOK_UI_RUNNER = "org.geminert6.cut.LookEditorQualification"
+def validate_instrumentation(xml,paired_av=False,paired_ui=False,look=False,look_ui=False):
+    require(sum(map(bool,(paired_av,paired_ui,look,look_ui)))<=1,"separate paired runner identities required")
+    expected = NATIVE_RUNNERS | ({PAIRED_RUNNER} if paired_av else set()) | ({PAIRED_EDITOR_RUNNER} if paired_ui else set()) | ({LOOK_RUNNER} if look else set()) | ({LOOK_UI_RUNNER} if look_ui else set())
     starts=list(re.finditer(r"(?m)^([ \t]*)E: instrumentation\b[^\n]*$",xml))
     require(len(starts)==len(expected),"qualification instrumentation runner count mismatch")
     names=set()
@@ -96,7 +97,7 @@ def validate_instrumentation(xml,paired_av=False,paired_ui=False,look=False):
     return names
 
 
-def validate_qa_provider(xml,expected,paired_ui=False):
+def validate_qa_provider(xml,expected,paired_ui=False,look_ui=False):
     starts=list(re.finditer(r"(?m)^([ \t]*)E: provider\b[^\n]*$",xml))
     require(len(starts)==(1 if expected else 0),"unexpected QA-only provider registration")
     if not expected:return False
@@ -107,8 +108,8 @@ def validate_qa_provider(xml,expected,paired_ui=False):
     block="\n".join(lines)
     attrs=re.findall(r'android:([A-Za-z]+)\([^)]*\)=([^\n]+)',block)
     require(len(attrs)==4 and {n for n,_ in attrs}=={"name","exported","authorities","grantUriPermissions"},"unexpected QA provider attributes")
-    require(re.findall(r'android:name\([^)]*\)="([^"]+)"',block)==([".PairEditorFixtureProvider"] if paired_ui else [".SoftwareUiFixtureProvider"]),"unexpected QA provider class")
-    require(re.findall(r'android:authorities\([^)]*\)="([^"]+)"',block)==(["org.geminert6.cut.qa.paired"] if paired_ui else ["org.geminert6.cut.qa.fixture"]),"unexpected QA provider authority")
+    require(re.findall(r'android:name\([^)]*\)="([^"]+)"',block)==([".LookEditorFixtureProvider"] if look_ui else [".PairEditorFixtureProvider"] if paired_ui else [".SoftwareUiFixtureProvider"]),"unexpected QA provider class")
+    require(re.findall(r'android:authorities\([^)]*\)="([^"]+)"',block)==(["org.geminert6.cut.qa.lookedit"] if look_ui else ["org.geminert6.cut.qa.paired"] if paired_ui else ["org.geminert6.cut.qa.fixture"]),"unexpected QA provider authority")
     require(re.findall(r'android:exported\([^)]*\)=([^\s]+)',block)==["false"] and
             re.findall(r'android:grantUriPermissions\([^)]*\)=([^\s]+)',block)==["false"],"QA provider must remain app-private")
     return True
@@ -136,8 +137,19 @@ def validate_paired_editor_entry(xml, expected):
     return expected
 
 
-def actual(bt,app,test,software_ui=False,paired_av=False,paired_ui=False,look=False):
-    require(sum(map(bool,(software_ui,paired_av,paired_ui,look)))<=1,"separate software QA scopes are exclusive")
+def validate_look_editor_entry(xml, expected):
+    # Validate the same narrow launcher-only shape, but for distinct Look Lab
+    # identities. Conversion uses only exact literal component names.
+    mapped=xml.replace('=".LookEditorActivity"','=".PairEditorActivity"').replace('=".LookEditorLabLauncher"','=".PairEditorLabLauncher"')
+    if expected:
+        require('=".PairEditorActivity"' not in xml and '=".PairEditorLabLauncher"' not in xml,"unexpected legacy paired editor in look build")
+    else:
+        require(mapped==xml,"look editor entries outside dedicated build")
+        return False
+    return validate_paired_editor_entry(mapped,True)
+
+def actual(bt,app,test,software_ui=False,paired_av=False,paired_ui=False,look=False,look_ui=False):
+    require(sum(map(bool,(software_ui,paired_av,paired_ui,look,look_ui)))<=1,"separate software QA scopes are exclusive")
     fps=[]
     for p,package in ((app,"org.geminert6.cut"),(test,"org.geminert6.cut.qualification")):
         require(p.is_file() and not p.is_symlink() and 0<p.stat().st_size<=128<<20,"bounded regular signed QA APK required")
@@ -162,7 +174,13 @@ def actual(bt,app,test,software_ui=False,paired_av=False,paired_ui=False,look=Fa
                 require("launchable-activity: name='org.geminert6.cut.MainActivity'" in badging,"application launcher missing")
                 xml=checked([bt/"aapt2","dump","xmltree",p,"--file","AndroidManifest.xml"])
                 validate_paired_editor_entry(xml,paired_ui)
-                provider_private=validate_qa_provider(xml,software_ui or paired_ui,paired_ui)
+                validate_look_editor_entry(xml,look_ui)
+                provider_private=validate_qa_provider(xml,software_ui or paired_ui or look_ui,paired_ui,look_ui)
+                # Read only bounded dex members; the actual UI classes belong to
+                # this disposable APK and cannot appear in the normal builds.
+                dex=b"".join(z.read(n) for n in names if re.fullmatch(r"classes[0-9]*\.dex",n))
+                for name in (b"Lorg/geminert6/cut/LookEditorActivity;",b"Lorg/geminert6/cut/LookEditorStore;",b"Lorg/geminert6/cut/LookEditorFixtureProvider;"):
+                    require((name in dex)==look_ui,"look UI code in wrong build")
                 expected={"lib/arm64-v8a/libgojni.so":183,"lib/x86_64/libgojni.so":62}
                 libs={n for n in names if re.fullmatch(r"lib/[^/]+/[^/]+\.so",n)}
                 require(libs==set(expected),"expected exactly arm64 and x86_64 native bridge libraries")
@@ -172,13 +190,16 @@ def actual(bt,app,test,software_ui=False,paired_av=False,paired_ui=False,look=Fa
             else:
                 require("assets/silent.mp4" in names and "assets/tone.mp4" in names and "assets/tone-reference.pcm" in names,"synthetic qualification media missing")
                 xml=checked([bt/"aapt2","dump","xmltree",p,"--file","AndroidManifest.xml"])
-                validate_instrumentation(xml,paired_av,paired_ui,look)
+                validate_instrumentation(xml,paired_av,paired_ui,look,look_ui)
                 looks={"assets/amber-print.cube":32768,"assets/look-source.mp4":16<<20,"assets/look-plain.bin":3840,"assets/look-expected.bin":3840,"assets/look-audio.pcm":256000}
-                require(set(names)&set(looks)==(set(looks) if look else set()),"look fixtures outside their dedicated APK")
-                if look:
+                require(set(names)&set(looks)==(set(looks) if look or look_ui else set()),"look fixtures outside their dedicated APK")
+                if look or look_ui:
                     for n,limit in looks.items():
                         size=z.getinfo(n).file_size
                         require((0<size<=limit) if n.endswith((".mp4",".cube")) else size==limit,"look fixture bounds")
+                edit_files={"assets/look-half.bin","assets/unsupported-3d.cube"}
+                require(set(names)&edit_files==(edit_files if look_ui else set()),"editable grade fixtures in wrong scope")
+                if look_ui:require(z.getinfo("assets/look-half.bin").file_size==3840 and 0<z.getinfo("assets/unsupported-3d.cube").file_size<=1024,"editable fixture bounds")
                 pairfiles={"assets/paired-av.mp4","assets/paired-reference-trim.pcm"}
                 require((set(names)&pairfiles)==(pairfiles if paired_av or paired_ui else set()),"isolated paired fixtures in wrong scope")
                 if paired_av or paired_ui:require(0<z.getinfo("assets/paired-av.mp4").file_size<=96<<20 and z.getinfo("assets/paired-reference-trim.pcm").file_size==256000,"invalid isolated paired fixture bounds")
@@ -193,6 +214,7 @@ def actual(bt,app,test,software_ui=False,paired_av=False,paired_ui=False,look=Fa
             "softwareUiInstrumentationRunner":"org.geminert6.cut.qualification/org.geminert6.cut.SoftwareUiEditorQualification",
             "softwareUiQaBuild":software_ui,"softwareUiFixtureProviderPrivate":bool(software_ui and provider_private),
             **({"pairedUiQaBuild":True,"pairedUiLauncherVerified":True,"pairedUiFixtureProviderPrivate":provider_private,"pairedUiInstrumentationRunner":"org.geminert6.cut.qualification/"+PAIRED_EDITOR_RUNNER} if paired_ui else {}),
+            **({"pairedLookEditorQaBuild":True,"pairedLookEditorRunner":"org.geminert6.cut.qualification/"+LOOK_UI_RUNNER,"pairedLookEditorProviderPrivate":provider_private,"pairedLookEditorLauncherVerified":True} if look_ui else {}),
             **({"pairedLookQaBuild":True,"pairedLookInstrumentationRunner":"org.geminert6.cut.qualification/"+LOOK_RUNNER} if look else {}),
             **({"pairedAvQaBuild":True,"pairedAvInstrumentationRunner":"org.geminert6.cut.qualification/"+PAIRED_RUNNER} if paired_av else {})}
 
@@ -204,7 +226,8 @@ def main():
     p.add_argument("--paired-av",action="store_true")
     p.add_argument("--paired-ui",action="store_true")
     p.add_argument("--paired-look",action="store_true")
-    a=p.parse_args();v=actual(a.build_tools.resolve(),a.app.absolute(),a.test.absolute(),a.software_ui,a.paired_av,a.paired_ui,a.paired_look)
+    p.add_argument("--paired-look-ui",action="store_true")
+    a=p.parse_args();v=actual(a.build_tools.resolve(),a.app.absolute(),a.test.absolute(),a.software_ui,a.paired_av,a.paired_ui,a.paired_look,a.paired_look_ui)
     with a.out.open("x") as f:json.dump(v,f,sort_keys=True,indent=2);f.write("\n")
     print("Matched disposable signer, actual APK signatures/SDK/ABIs/16KiB ELF and ZIP alignment, no permissions, qualification runner verified.")
 

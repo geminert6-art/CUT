@@ -1,0 +1,154 @@
+package org.geminert6.cut;
+
+import android.content.*;
+import android.net.Uri;
+import android.os.*;
+import android.system.*;
+import android.util.AtomicFile;
+import android.util.Base64;
+import cutnative.*;
+import org.json.JSONObject;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/** Private, revision-bound typed grading for the dedicated QA activity. */
+final class LookEditorStore {
+    static final String AREA="CUT-look-editor-software-qa",PREFS="CUT-look-editor-index",ID=PairEditorFiles.UUID;
+    private static final int JSON_CAP=48*1024;
+    // All instances share one private state lock, including same-process reopen/test clients.
+    private static final Object STATE_LOCK=new Object();
+    final Context context;final File root,area;final HighPairStore store;
+    LookEditorStore(Context c)throws Exception{
+        need(HighProfileQaBuild.PAIRED_LOOK_EDITOR_QA);HighProfileCodecs.requireSoftwareGuest(1280,720,new HighProfileClock.Rate(30,1));context=c;
+        root=c.getNoBackupFilesDir().getCanonicalFile();area=new File(root,AREA);store=Cutnative.openHighPairStore(area.getPath());
+    }
+    private static IOException bad(){return new IOException("Grade or paired source changed; no destination was opened.");}
+    static void need(boolean value)throws IOException{if(!value)throw bad();}
+    private AtomicFile file(String leaf)throws IOException{
+        File f=new File(area,leaf);need(f.equals(f.getCanonicalFile())&&area.equals(area.getCanonicalFile()));return new AtomicFile(f);
+    }
+    private JSONObject read(String leaf)throws Exception{
+        AtomicFile f=file(leaf);File b=f.getBaseFile();
+        if(!b.exists()&&!new File(b+".bak").exists())return null;
+        try(InputStream in=f.openRead();ByteArrayOutputStream out=new ByteArrayOutputStream()){
+            byte[] a=new byte[4096];for(int n;(n=in.read(a))!=-1;){need(n>0&&n<=JSON_CAP-out.size());out.write(a,0,n);}
+            return new JSONObject(new String(out.toByteArray(),StandardCharsets.UTF_8));
+        }
+    }
+    private void commit(String leaf,JSONObject doc,AtomicBoolean stop)throws Exception{
+        byte[] data=doc.toString().getBytes(StandardCharsets.UTF_8);need(data.length<=JSON_CAP);
+        AtomicFile f=file(leaf);FileOutputStream o=f.startWrite();
+        try{o.write(data);NativeMedia.check(stop);f.finishWrite(o);o=null;}finally{if(o!=null)f.failWrite(o);}
+        JSONObject written=read(leaf);need(written!=null&&doc.toString().equals(written.toString()));
+    }
+    HighPairProject current()throws Exception{
+        String id=context.getSharedPreferences(PREFS,0).getString("current",null);if(id==null)return null;
+        need(id.matches(ID));HighPairProject p=store.open(id);state(p);return p;
+    }
+    static JSONObject state(HighPairProject p)throws Exception{
+        JSONObject s=new JSONObject(p.state());need(s.getLong("frames")==96&&s.getLong("first")==8&&s.getLong("end")==48&&s.getLong("outputFrames")==40&&s.getLong("outputSamples")==64000);
+        p.files(s.getString("revision"));return s;
+    }
+    HighPairProject importSource(Uri uri,AtomicBoolean stop,CancellationSignal sig)throws Exception{
+        need(current()==null&&read("grade.json")==null&&receipt()==null);
+        HighPairStage stage=store.makeStage();try{
+            need("content".equals(uri.getScheme()));
+            File incoming=new File(stage.originalPath());
+            String sha=PairEditorFiles.copySelected(context.getContentResolver(),uri,incoming,stop,sig);
+            String decoder=HighProfileCodecs.softwareOnlyCandidates(1280,720,new HighProfileClock.Rate(30,1),false,0).get(0).name;
+            // Refuse a different frame range before committing a private paired project.
+            HighProfileVideoRenderer.provePairedSoftwareVideoMember(context,incoming,96,decoder,stop);
+            HighPairProject p=HighPairNative.importStage(context,stage,sha,stop);JSONObject initial=new JSONObject(p.state());
+            need(initial.getLong("frames")==96&&initial.getString("originalSha").equals(sha));
+            p.trim(initial.getString("revision"),8,48);JSONObject s=state(p);
+            NativeMedia.check(stop);
+            // A completed private source becomes selectable through this sole explicit QA index.
+            need(context.getSharedPreferences(PREFS,0).edit().putString("current",s.getString("id")).commit());return p;
+        }finally{stage.discard();}
+    }
+    byte[] selectCurve(Uri uri,AtomicBoolean stop,CancellationSignal sig)throws Exception{
+        need("content".equals(uri.getScheme()));ContentResolver cr=context.getContentResolver();
+        try(ParcelFileDescriptor fd=cr.openFileDescriptor(uri,"r",sig)){
+            need(fd!=null);FileDescriptor d=fd.getFileDescriptor();StructStat before=Os.fstat(d);
+            need(OsConstants.S_ISREG(before.st_mode)&&before.st_size>=1&&before.st_size<=SoftwareCurve1D.LENGTH_LIMIT&&Os.lseek(d,0,OsConstants.SEEK_SET)==0);
+            byte[] raw=new byte[(int)before.st_size];
+            try(InputStream in=new ParcelFileDescriptor.AutoCloseInputStream(ParcelFileDescriptor.dup(d))){
+                int pos=0;while(pos<raw.length){NativeMedia.check(stop);int n=in.read(raw,pos,raw.length-pos);need(n>0);pos+=n;}need(in.read()==-1);
+            }
+            StructStat after=Os.fstat(d);need(before.st_size==after.st_size&&before.st_mtim.tv_sec==after.st_mtim.tv_sec&&before.st_mtim.tv_nsec==after.st_mtim.tv_nsec
+                    &&before.st_ctim.tv_sec==after.st_ctim.tv_sec&&before.st_ctim.tv_nsec==after.st_ctim.tv_nsec);
+            PairedCurveRender.parse(raw);return raw;
+        }
+    }
+    static final class Edit{
+        final byte[] raw;final int strength;final String base,nonce,token,curveSha,id;
+        final PairedCurveRender recipe;
+        Edit(JSONObject d,JSONObject s)throws Exception{
+            need(d.length()==8&&d.getInt("v")==1&&s.getString("id").equals(d.getString("id"))&&s.getString("revision").equals(d.getString("base")));
+            base=d.getString("base");id=d.getString("id");nonce=d.getString("nonce");
+            Object amount=d.get("strength");need(amount instanceof Integer);strength=(Integer)amount;
+            String encoded=d.getString("raw");need(encoded.length()>0&&encoded.length()<=44000);
+            raw=Base64.decode(encoded,Base64.NO_WRAP);need(Base64.encodeToString(raw,Base64.NO_WRAP).equals(encoded));recipe=PairedCurveRender.parse(raw);
+            token=recipe.editableRevision(base,strength,nonce);
+            curveSha=recipe.curveSha;
+            need(curveSha.equals(d.getString("cubeSha"))&&token.equals(d.getString("token")));
+        }
+    }
+    Edit edit(HighPairProject p)throws Exception{JSONObject e=read("grade.json");return e==null?null:new Edit(e,state(p));}
+    Edit apply(HighPairProject p,byte[] lut,int percent,String expected,AtomicBoolean stop)throws Exception{
+        synchronized(STATE_LOCK){
+        JSONObject s=state(p);Edit previous=edit(p);
+        need(previous==null?expected==null:previous.token.equals(expected));
+        byte[] bytes=lut.clone();PairedCurveRender q=PairedCurveRender.parse(bytes);String nonce=UUID.randomUUID().toString(),base=s.getString("revision");
+        JSONObject e=new JSONObject().put("v",1).put("id",s.getString("id")).put("base",base).put("nonce",nonce).put("strength",percent)
+            .put("raw",Base64.encodeToString(bytes,Base64.NO_WRAP)).put("cubeSha",q.curveSha).put("token",q.editableRevision(base,percent,nonce));
+        commit("grade.json",e,stop);Edit found=edit(p);need(found!=null&&found.token.equals(e.getString("token")));return found;
+        }
+    }
+    JSONObject receipt()throws Exception{return read("look-result.json");}
+    static JSONObject pair(JSONObject r)throws Exception{
+        need(r!=null&&r.length()==4&&r.getInt("v")==1&&r.getString("token").matches("[0-9a-f]{64}")
+                &&r.getString("cubeSha").matches("[0-9a-f]{64}"));return r.getJSONObject("pair");
+    }
+    File verify(HighPairProject p,JSONObject r,AtomicBoolean stop)throws Exception{
+        Edit e=edit(p);need(e!=null&&e.token.equals(r.getString("token"))&&e.curveSha.equals(r.getString("cubeSha")));
+        return PairEditorFiles.verify(root,p,pair(r),stop);
+    }
+    JSONObject render(HighPairProject p,String token,AtomicBoolean stop)throws Exception{
+        synchronized(STATE_LOCK){
+        Edit e=edit(p);need(e!=null&&token.equals(e.token)&&receipt()==null);
+        PairedCurveRender.Result output=null;
+        try{
+            output=e.recipe.renderEditable(context,p,e.base,e.strength,e.nonce,stop);
+            need(token.equals(output.recipeRevision)&&e.curveSha.equals(output.curveSha));
+            JSONObject r=new JSONObject().put("v",1).put("token",token).put("cubeSha",e.curveSha).put("pair",PairEditorFiles.describe(p,output.media));
+            need(verify(p,r,stop).equals(output.media.file)&&receipt()==null);
+            commit("look-result.json",r,stop);
+            JSONObject saved=receipt();need(verify(p,saved,new AtomicBoolean(false)).equals(output.media.file));return saved;
+        }catch(Exception problem){
+            // Never unlink media named by any durable result, including interrupted postcommit checks.
+            JSONObject saved=receipt();
+            if(saved!=null){verify(p,saved,new AtomicBoolean(false));return saved;}
+            if(output!=null)PairEditorFiles.removeGenerated(root,output.media.file);throw problem;
+        }
+        }
+    }
+    void publish(HighPairProject p,JSONObject r,Uri dst,AtomicBoolean stop,CancellationSignal sig)throws Exception{
+        synchronized(STATE_LOCK){
+        JSONObject saved=receipt();need(saved!=null&&saved.toString().equals(r.toString()));verify(p,saved,stop);
+        PairEditorFiles.copyVerified(context.getContentResolver(),dst,root,p,pair(r),stop,sig);
+        verify(p,saved,stop);clear(saved);
+        }
+    }
+    void discard(JSONObject r,AtomicBoolean stop)throws Exception{
+        synchronized(STATE_LOCK){
+        JSONObject saved=receipt();need(saved!=null&&saved.toString().equals(r.toString()));PairEditorFiles.verifyBytes(root,pair(saved),stop);clear(saved);
+        }
+    }
+    private void clear(JSONObject r)throws Exception{
+        File f=PairEditorFiles.file(root,pair(r));file("look-result.json").delete();
+        need(receipt()==null);PairEditorFiles.removeGenerated(root,f);
+    }
+}

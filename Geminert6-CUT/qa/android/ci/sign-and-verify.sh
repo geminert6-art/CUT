@@ -55,5 +55,10 @@ case "${CUT_ANDROID_PAIRED_LOOK_QA:-0}" in
   1) [[ "${#args[@]}" == 0 ]] || exit 1; args+=(--paired-look) ;;
   *) echo 'Unknown paired look QA flag.' >&2;exit 1 ;;
 esac
+case "${CUT_ANDROID_PAIRED_LOOK_UI_QA:-0}" in
+  0) ;;
+  1) [[ "${#args[@]}" == 0 ]] || exit 1; args+=(--paired-look-ui) ;;
+  *) echo 'Unknown editable look QA flag.' >&2;exit 1 ;;
+esac
 python3 "$HERE/verify_apks.py" "${args[@]}" --build-tools "$ANDROID_BUILD_TOOLS" --app "$OUT/app.apk" --test "$OUT/test.apk" --out "$REPORT"
 # EXIT trap removes key, password and private signing logs even on failure.

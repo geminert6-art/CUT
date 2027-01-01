@@ -15,7 +15,7 @@ final class PairedCurveRender {
     private final SoftwareCurve1D curve;
     final String curveSha;
     private PairedCurveRender(SoftwareCurve1D curve,String sha){this.curve=curve;curveSha=sha;}
-    private static String hash(byte[] data)throws Exception{
+    static String hash(byte[] data)throws Exception{
         final char[] digits="0123456789abcdef".toCharArray();byte[] h=MessageDigest.getInstance("SHA-256").digest(data);
         char[] out=new char[h.length*2];for(int i=0;i<h.length;i++){out[2*i]=digits[(h[i]&255)>>>4];out[2*i+1]=digits[h[i]&15];}
         return new String(out);
@@ -28,6 +28,18 @@ final class PairedCurveRender {
     String recipeRevision(String base)throws Exception{
         if(base==null||!base.matches("[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"))throw new IOException("Invalid paired revision");
         return hash(("CUT/paired-rgb1d-rec709/v1\n"+base+"\n"+curveSha+"\n").getBytes(StandardCharsets.US_ASCII));
+    }
+    String editableRevision(String base,int percent,String editNonce)throws Exception {
+        if(percent!=0&&percent!=50&&percent!=100 || editNonce==null||!editNonce.matches("[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"))
+            throw new IOException("Invalid typed curve edit");
+        return hash(("CUT/paired-rgb1d-strength/v1\n"+recipeRevision(base)+"\n"+percent+"\n"+editNonce+"\n").getBytes(StandardCharsets.US_ASCII));
+    }
+    Result renderEditable(Context c,HighPairProject p,String base,int percent,String nonce,AtomicBoolean stop)throws Exception {
+        if(!HighProfileQaBuild.PAIRED_LOOK_EDITOR_QA)throw new IOException("Dedicated look editing QA build required");
+        String id=editableRevision(base,percent,nonce);
+        SoftwareCurve1D mapped=curve.atStrength(percent);
+        HighPairNative.Output media=HighPairNative.renderLookFixtureForQa(c,p,base,stop,frame->mapped.grade(frame,1280,720));
+        return new Result(media,curveSha,id);
     }
     static final class Result{
         final HighPairNative.Output media;final String curveSha,recipeRevision;

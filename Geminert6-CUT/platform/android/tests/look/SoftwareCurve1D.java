@@ -61,6 +61,19 @@ final class SoftwareCurve1D {
         if(rows==null||count!=rows.length)throw bad();
         return new SoftwareCurve1D(rows);
     }
+    private SoftwareCurve1D(SoftwareCurve1D original,int percent)throws IOException{
+        if(percent<0||percent>100)throw bad();
+        boolean same=true;
+        for(int c=0;c<3;c++)for(int x=0;x<=255;x++){
+            table[c][x]=((100-percent)*x+percent*original.table[c][x]+50)/100;
+            same&=table[c][x]==x;
+        }
+        identity=same;
+    }
+    SoftwareCurve1D atStrength(int percent)throws IOException{
+        if(percent==100)return this;
+        return new SoftwareCurve1D(this,percent);
+    }
     boolean isIdentity(){return identity;}
     private static int clamp(int value,int lo,int hi){return value<lo?lo:Math.min(value,hi);}
     /** Studio-range 8-bit planar Y,U,V; chroma represents each 2x2 block.

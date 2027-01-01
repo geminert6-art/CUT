@@ -65,11 +65,14 @@ final class PairEditorFiles {
     // Only this disposable QA source set defines it; no Intent, provider,
     // preference or external caller accesses it. Never skips any proof.
     static final AtomicBoolean STOP_AT_COMMITTED_BOUNDARY_FOR_QA=new AtomicBoolean();
-    static JSONObject keep(File root,File store,HighPairProject p,HighPairNative.Output o,AtomicBoolean stop)throws Exception{
+    static JSONObject describe(HighPairProject p,HighPairNative.Output o)throws Exception {
         JSONObject s=new JSONObject(p.state());
-        JSONObject j=new JSONObject().put("v",1).put("dir",o.file.getParentFile().getName()).put("id",s.getString("id")).put("src",s.getString("originalSha"))
+        return new JSONObject().put("v",1).put("dir",o.file.getParentFile().getName()).put("id",s.getString("id")).put("src",s.getString("originalSha"))
             .put("rev",o.revision).put("first",s.getLong("first")).put("end",s.getLong("end")).put("frames",o.frames)
             .put("samples",o.samples).put("sha",o.sha).put("bytes",o.file.length());
+    }
+    static JSONObject keep(File root,File store,HighPairProject p,HighPairNative.Output o,AtomicBoolean stop)throws Exception{
+        JSONObject j=describe(p,o);
         need(verify(root,p,j,stop).equals(o.file)&&read(store)==null);AtomicFile a=receipt(store);
         FileOutputStream out=a.startWrite();try{out.write(j.toString().getBytes(StandardCharsets.UTF_8));NativeMedia.check(stop);a.finishWrite(out);out=null;}finally{if(out!=null)a.failWrite(out);}
         if(STOP_AT_COMMITTED_BOUNDARY_FOR_QA.getAndSet(false))stop.set(true);

@@ -11,6 +11,7 @@ case "$MODE" in
  high-profile) RUNNER=org.geminert6.cut.qualification/org.geminert6.cut.HighProfileNativeQualification ;;
  software-only) RUNNER=org.geminert6.cut.qualification/org.geminert6.cut.SoftwareOnlyNativeQualification ;;
  software-pair-ui) RUNNER=org.geminert6.cut.qualification/org.geminert6.cut.PairedEditorQualification ;;
+ software-pair-look-ui) RUNNER=org.geminert6.cut.qualification/org.geminert6.cut.LookEditorQualification ;;
  software-pair-look) RUNNER=org.geminert6.cut.qualification/org.geminert6.cut.PairedLookQualification ;;
  software-pair) RUNNER=org.geminert6.cut.qualification/org.geminert6.cut.PairedAvQualification ;;
  software-ui) RUNNER=org.geminert6.cut.qualification/org.geminert6.cut.SoftwareUiEditorQualification ;;
@@ -61,7 +62,7 @@ stage guest-preflight
 [[ "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" == 1 ]]
 [[ "$(adb shell getprop sys.boot_completed | tr -d '\r')" == 1 ]]
 SDK="$(adb shell getprop ro.build.version.sdk | tr -d '\r')"; [[ "$SDK" =~ ^[0-9]+$ && "$SDK" -ge 28 ]]
-if [[ "$MODE" == software-pair-ui || "$MODE" == software-pair-look ]];then
+if [[ "$MODE" == software-pair-ui || "$MODE" == software-pair-look || "$MODE" == software-pair-look-ui ]];then
   [[ "$SDK" == 34 && "$(adb shell getprop ro.product.cpu.abi | tr -d '\r')" == x86_64 ]]
   hw="$(adb shell getprop ro.hardware | tr -d '\r')";[[ "$hw" == ranchu || "$hw" == goldfish ]]
 fi
@@ -99,7 +100,7 @@ fi
 done_stage
 stage capture-instrumentation
 set +e
-guest_timeout=600;if [[ "$MODE" == software-pair-ui || "$MODE" == software-pair-look ]];then guest_timeout=1200;fi
+guest_timeout=600;if [[ "$MODE" == software-pair-ui || "$MODE" == software-pair-look || "$MODE" == software-pair-look-ui ]];then guest_timeout=1200;fi
 timeout "$guest_timeout" "$CUT_QA_ADB" -s "$CUT_QA_SERIAL" shell am instrument -w -r --no-test-api-access "$RUNNER" > "$LOGDIR/instrumentation" 2>&1
 rc=$?
 set -e
@@ -110,13 +111,13 @@ record_identity(){
 import json, pathlib, sys
 sdk,app,test,path,mode=sys.argv[1:];p=pathlib.Path(path)/'identity.json'
 data={'androidApi':int(sdk),'appSha256':app,'testSha256':test,'scope':'explicit disposable emulator install and instrumentation only'}
-if mode in ('high-profile','software-only','software-ui','software-pair','software-pair-ui','software-pair-look'):
+if mode in ('high-profile','software-only','software-ui','software-pair','software-pair-ui','software-pair-look','software-pair-look-ui'):
     data['mode']=mode;data['postApkShaVerified']=True
 with p.open('x') as f:f.write(json.dumps(data,sort_keys=True,indent=2)+'\n')
 PY2
 }
 stage native-result
-if [[ "$MODE" == high-profile || "$MODE" == software-only || "$MODE" == software-ui || "$MODE" == software-pair || "$MODE" == software-pair-ui || "$MODE" == software-pair-look ]];then
+if [[ "$MODE" == high-profile || "$MODE" == software-only || "$MODE" == software-ui || "$MODE" == software-pair || "$MODE" == software-pair-ui || "$MODE" == software-pair-look || "$MODE" == software-pair-look-ui ]];then
   status=0
   PARSER=high_profile_summary.py
   if [[ "$MODE" == software-only ]];then PARSER=software_profile_summary.py;fi
@@ -124,6 +125,7 @@ if [[ "$MODE" == high-profile || "$MODE" == software-only || "$MODE" == software
   if [[ "$MODE" == software-pair ]];then PARSER=paired_av_summary.py;fi
   if [[ "$MODE" == software-pair-ui ]];then PARSER=paired_editor_summary.py;fi
   if [[ "$MODE" == software-pair-look ]];then PARSER=look_summary.py;fi
+  if [[ "$MODE" == software-pair-look-ui ]];then PARSER=look_editor_summary.py;fi
   python3 "$HERE/$PARSER" --log "$LOGDIR/instrumentation" --exit-code "$rc" --out "$CUT_QA_REPORT/qualification.json" || status=$?
   # For an actual unsupported/failed result, independently check the exact
   # installed pair digests and record identity before returning nonzero. The
