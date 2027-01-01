@@ -291,7 +291,8 @@ func (h *highWorkspace) activate(p *highProject) {
 	// A pilot download ticket is valid only within its uninterrupted open
 	// project scope. Switching away retires its read pins, not saved media.
 	_, effectHost := h.nativeDirect.(nativeHighLUTHost)
-	if (h.trimPilot || h.effectsPilot || effectHost) && h.nativeDirect != nil && old != nil && old.Meta.ID != p.Meta.ID {
+	_, pairedHost := h.nativeDirect.(nativeHighPairedHost)
+	if (h.trimPilot || h.effectsPilot || effectHost || pairedHost) && h.nativeDirect != nil && old != nil && old.Meta.ID != p.Meta.ID {
 		h.nativeDirect.close()
 	}
 	h.active = p
@@ -385,20 +386,30 @@ func (h *highWorkspace) current() (highState, error) {
 			caps["render"] = true
 			renderProfile = prof
 		} else if captionWhy == "" {
-			if _, ok := h.nativeDirect.(nativeHighLUTHost); ok {
+			if _, ok := h.nativeDirect.(nativeHighPairedHost); ok {
+				captionWhy = "Internal paired pilot: one neutral, linked, 720p30 H.264 + stereo AAC trim from one verified original; no effects or captions."
+			} else if _, ok := h.nativeDirect.(nativeHighLUTHost); ok {
 				captionWhy = "Internal effects pilot: one protected 720p30 silent trim and pinned 1D .cube, with optional crop/position keys. Unsupported edits or missing receipts are refused."
 			} else {
 				captionWhy = "Windows pilot: one neutral silent 720p30 clip, up to 120 frames, from one verified original. No effects or captions."
 			}
 		}
 	}
-	caps["staticVideoEditing"] = !h.highBusy()
+	paired, pairedHost := h.nativeDirect.(nativeHighPairedHost)
+	if pairedHost {
+		caps["edit"] = false
+		caps["pairedTrim"] = !h.highBusy() && cs.Cues == 0 && len(d.Sources) == 1 && timeline2.PairedPilotSource(d.Sources[0]) && h.active.Records[d.Sources[0].AssetID].available(d.Sources[0])
+	}
+	caps["staticVideoEditing"] = !pairedHost && !h.highBusy()
 	_, effectLUT := h.nativeDirect.(nativeHighLUTHost)
 	caps["lutEditing"] = (h.native == nil || effectLUT) && !h.highBusy()
 	caps["beatMarkers"] = h.native == nil && !h.highBusy() && h.tools.FFmpeg != "" && h.tools.FFprobe != ""
 	caps["programPreview"] = h.native == nil && !h.highBusy() && h.tools.FFmpeg != "" && h.tools.FFprobe != "" && p.Frames > 0
-	caps["audioMixEditing"] = !h.highBusy()
+	caps["audioMixEditing"] = !pairedHost && !h.highBusy()
 	caps["import"] = !h.highBusy() && h.tools.FFmpeg != "" && h.tools.FFprobe != ""
+	if pairedHost {
+		caps["import"] = caps["import"] && paired.pairedImportAllowed(h, "paired-av", 1)
+	}
 	caps["newProject"] = !h.highBusy()
 	caps["openProject"] = !h.highBusy()
 	caps["undo"] = head.CanUndo && !h.highBusy()
@@ -470,6 +481,11 @@ func (h *highWorkspace) respond(w http.ResponseWriter) {
 	jsonBody(w, 200, s)
 }
 func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
+	if _, ok := h.nativeDirect.(nativeHighPairedHost); ok && (r.URL.RawQuery != "" || r.URL.RawPath != "") {
+		fail(w, 400, "Only the exact paired qualification route is accepted")
+		return
+	}
+
 	// Native storage alone is not a renderer, LUT-file or preview capability.
 	// The dedicated trim host routes only its admitted operations here.
 	if h.native != nil {
@@ -591,7 +607,8 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "Invalid bounded JSON command")
 		return
 	}
-	if h.pilotLimited() && (path == "/api/high/import/start" || path == "/api/high/import/finish" || path == "/api/high/jobs/cancel-request") && (h.active == nil || !h.pinned(o)) {
+	_, pairedHost := h.nativeDirect.(nativeHighPairedHost)
+	if (h.pilotLimited() || pairedHost) && (path == "/api/high/import/start" || path == "/api/high/import/finish" || path == "/api/high/jobs/cancel-request") && (h.active == nil || !h.pinned(o)) {
 		fail(w, 409, "Current protected trim scope required")
 		return
 	}
@@ -759,13 +776,23 @@ func (h *highWorkspace) request(w http.ResponseWriter, r *http.Request) {
 		}
 		h.activate(p)
 		h.respond(w)
+	case "/api/high/paired/trim":
+		if n, ok := h.nativeDirect.(nativeHighPairedHost); ok {
+			n.pairedTrim(h, w, r, o)
+		} else {
+			fail(w, 409, "Paired qualification host unavailable")
+		}
 	case "/api/high/edit":
+		if _, ok := h.nativeDirect.(nativeHighPairedHost); ok {
+			fail(w, 409, "Only the typed linked trim is admitted by this fixture")
+			return
+		}
 		if h.active == nil || !fields(o, "workspaceId", "revisionId", "command") {
 			fail(w, 400, "Invalid edit")
 			return
 		}
 		c, e := timeline2.ParseCommand(o["command"])
-		if e != nil || c.Op == "pilot-trim-v1" || c.Op == "pilot-effects-v1" || c.Op == "add-source" {
+		if e != nil || c.Op == "pilot-trim-v1" || c.Op == "pilot-effects-v1" || c.Op == "paired-pilot-trim-v1" || c.Op == "add-source" {
 			fail(w, 400, "Unsupported command; source receipts require verified import")
 			return
 		}

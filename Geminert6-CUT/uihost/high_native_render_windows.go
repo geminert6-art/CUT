@@ -37,6 +37,7 @@ func newWindowsDirectHighWorkspaceForTests(path string, t mediaTools) (*highWork
 }
 
 type windowsDirectHost struct {
+	paired bool // true only on separately marked paired qualification host
 	// A nil-by-default fixture checkpoint for deterministic cancellation after
 	// full encoding and verification, before the locked publication gate. It
 	// is never populated from a request, environment variable or launcher.
@@ -48,14 +49,15 @@ type windowsDirectHost struct {
 	last      *windowsDirectTicket
 }
 type windowsDirectTicket struct {
-	view      highExportView
-	dir       *timeline2.WindowsHighStorage
-	pin       *timeline2.WindowsMediaDownload
-	receipt   []byte
-	media     timeline2.WindowsMediaEvidence
-	id, token string
-	docHash   string
-	lut       *timeline2.LUTEdit // only effects-host tickets
+	view           highExportView
+	dir            *timeline2.WindowsHighStorage
+	pin            *timeline2.WindowsMediaDownload
+	receipt        []byte
+	media          timeline2.WindowsMediaEvidence
+	id, token      string
+	docHash        string
+	lut            *timeline2.LUTEdit        // only effects-host tickets
+	pairedManifest []timeline2.HighAssetFile // only paired-host tickets
 }
 
 func (x *windowsDirectHost) close() {
@@ -80,7 +82,7 @@ func windowsDirectSource(h *highWorkspace, d timeline2.Document, cap highCaption
 // particular edit. Each caller separately proves its exact editorial profile.
 func windowsProtectedOriginal(h *highWorkspace, d timeline2.Document, cap highCaptionSummary) (*windowsHighProject, []timeline2.HighAssetFile, error) {
 	if h == nil || h.active == nil || len(d.Sources) != 1 || cap.Cues != 0 || cap.WorkspaceID != h.active.Meta.ID || !assetID.MatchString(cap.RevisionID) || !assetID.MatchString(cap.CaptionRevisionID) || !hexDigest.MatchString(cap.TrackSHA256) || !filepath.IsAbs(h.tools.FFmpeg) || !filepath.IsAbs(h.tools.FFprobe) {
-		return nil, nil, errors.New("current exact silent workspace required")
+		return nil, nil, errors.New("current exact original workspace required")
 	}
 	p, ok := h.active.native.(*windowsHighProject)
 	if !ok || p.Check() != nil {
@@ -209,9 +211,16 @@ func (x *windowsDirectHost) run(h *highWorkspace, j *highRender, p *windowsHighP
 			return e
 		}
 		defer exports.Close()
+		reservation := int64(windowsDirectReservation)
+		if x.paired {
+			reservation, e = streammedia.AdmitProtectedPairedDocument(j.Doc)
+			if e != nil || reservation > windowsDirectReservation || !p.paired || lut != nil {
+				return errors.New("paired reservation or profile differs")
+			}
+		}
 		opt := streammedia.WindowsDirectFixtureOptions{Scope: windowsScope(j.CaptionPin.Summary), OutputID: j.ID,
 			Reserve: func(ctx context.Context, n int64) (func(), error) {
-				if ctx.Err() != nil || n != windowsDirectReservation || !x.reserved.CompareAndSwap(0, n) {
+				if ctx.Err() != nil || n != reservation || !x.reserved.CompareAndSwap(0, n) {
 					return nil, errors.New("exclusive protected working reservation unavailable")
 				}
 				release := func() { x.reserved.Store(0) }
@@ -229,11 +238,32 @@ func (x *windowsDirectHost) run(h *highWorkspace, j *highRender, p *windowsHighP
 				h.mu.Unlock()
 			},
 		}
-		candidate, proof, e := renderPreparedWindowsCandidate(ctx, streammedia.DirectTools{FFmpeg: h.tools.FFmpeg, FFprobe: h.tools.FFprobe}, j.Doc, p.assets, jobs, exports, manifest, opt, lut)
-		if e != nil {
-			return e
+		var (
+			candidate        windowsVerifiedCandidate
+			paired           *streammedia.WindowsPairedCandidate
+			proof            windowsVerifiedMedia
+			presentedSamples int64
+		)
+		tools := streammedia.DirectTools{FFmpeg: h.tools.FFmpeg, FFprobe: h.tools.FFprobe}
+		if x.paired {
+			paired, e = streammedia.RenderWindowsProtectedPaired(ctx, tools, j.Doc, p.assets, jobs, exports, manifest, opt)
+			if e != nil {
+				return e
+			}
+			defer paired.Abort()
+			raw := paired.Proof()
+			if raw.SourceSHA256 != manifest[0].SHA256 || raw.SourceReceiptSHA256 != manifest[1].SHA256 || raw.Profile != streammedia.WindowsPairedFixtureProfile || raw.AACDecode.PresentedSamples != raw.Frames*1600 {
+				return errors.New("paired media proof differs")
+			}
+			proof = windowsVerifiedMedia{raw.Profile, raw.DocumentSHA256, raw.OutputSHA256, raw.OutputBytes, raw.Frames, 1280, 720, timeline2.PilotOutput().FrameRate}
+			presentedSamples = raw.AACDecode.PresentedSamples
+		} else {
+			candidate, proof, e = renderPreparedWindowsCandidate(ctx, tools, j.Doc, p.assets, jobs, exports, manifest, opt, lut)
+			if e != nil {
+				return e
+			}
+			defer candidate.Abort()
 		}
-		defer candidate.Abort()
 		if x.beforePublish != nil {
 			if e = x.beforePublish(ctx, j.RequestID); e != nil {
 				return e
@@ -263,7 +293,17 @@ func (x *windowsDirectHost) run(h *highWorkspace, j *highRender, p *windowsHighP
 				return e
 			}
 		}
-		dir, receipt, e := candidate.Commit(ctx, windowsScope(current.Summary), doc)
+		var dir *timeline2.WindowsHighStorage
+		var receipt []byte
+		if x.paired {
+			pp, fresh, err := windowsProtectedOriginal(h, doc, current.Summary)
+			if err != nil || pp != p || !samePairedManifest(fresh, manifest) {
+				return errors.New("current paired original or receipt changed")
+			}
+			dir, receipt, e = paired.Commit(ctx, windowsScope(current.Summary), doc, fresh)
+		} else {
+			dir, receipt, e = candidate.Commit(ctx, windowsScope(current.Summary), doc)
+		}
 		if e != nil {
 			return e
 		}
@@ -276,11 +316,18 @@ func (x *windowsDirectHost) run(h *highWorkspace, j *highRender, p *windowsHighP
 		// No exported candidate is overwritten on disk. Retiring the previous
 		// token only releases its read pins; it does not remove its directory.
 		v := highExportView{CaptionRevisionID: opt.Scope.CaptionRevisionID, CaptionTrackSHA256: opt.Scope.CaptionTrackSHA256, WorkspaceID: j.Workspace, RevisionID: j.Revision, DownloadURL: "/high/exports/" + key, SHA256: media.SHA256, Bytes: media.Bytes, Frames: proof.Frames, Width: proof.Width, Height: proof.Height, Rate: proof.FrameRate, RenderProfile: proof.Profile}
+		if x.paired {
+			v.Audio = true
+			v.PresentedSamples = presentedSamples
+		}
 		if lut != nil {
 			v.LUTs = []timeline2.LUTEdit{lut.ref}
 		}
 		x.close()
 		x.last = &windowsDirectTicket{dir: dir, pin: pin, id: j.ID, token: key, media: media, receipt: receipt, docHash: proof.DocumentSHA256, view: v}
+		if x.paired {
+			x.last.pairedManifest = append([]timeline2.HighAssetFile{}, manifest...)
+		}
 		if lut != nil {
 			ref := lut.ref
 			x.last.lut = &ref
@@ -365,6 +412,13 @@ func (x *windowsDirectHost) current(h *highWorkspace) *highExportView {
 	if e != nil || c.WorkspaceID != t.view.WorkspaceID || c.RevisionID != t.view.RevisionID || c.Cues != 0 || c.CaptionRevisionID != t.view.CaptionRevisionID || c.TrackSHA256 != t.view.CaptionTrackSHA256 {
 		return nil
 	}
+	if x.paired {
+		ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		if pairedCurrentSource(ctx, h, doc, c, t.pairedManifest) != nil {
+			return nil
+		}
+	}
 	v := t.view
 	return &v
 }
@@ -373,7 +427,7 @@ func (x *windowsDirectHost) serve(h *highWorkspace, w http.ResponseWriter, r *ht
 	h.mu.Lock()
 	// The native backend has no inline review or stale-revision attachment
 	// fallback. The generated token pins the current complete saved scope.
-	if (r.Method != "GET" && r.Method != "HEAD") || r.URL.RawQuery != "" || len(key) != 43 || x.last == nil || !equal(key, x.last.token) || x.current(h) == nil {
+	if (r.Method != "GET" && r.Method != "HEAD") || r.URL.RawQuery != "" || (x.paired && r.URL.RawPath != "") || len(key) != 43 || x.last == nil || !equal(key, x.last.token) || x.current(h) == nil {
 		h.mu.Unlock()
 		fail(w, 404, "Current protected export unavailable")
 		return

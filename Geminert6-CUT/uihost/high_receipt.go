@@ -123,6 +123,9 @@ func (a *highRecord) available(s timeline2.Source) bool {
 // Shared strict semantic receipt decoding. Platform handles provide the
 // bounded bytes, followed by independent original file verification.
 func decodeHighReceipt(b []byte, src timeline2.Source) (highReceipt, error) {
+	return decodeHighReceiptProfile(b, src, false)
+}
+func decodeHighReceiptProfile(b []byte, src timeline2.Source, paired bool) (highReceipt, error) {
 	var r highReceipt
 	if e := strictStruct(b, &r); e != nil {
 		return highReceipt{}, e
@@ -139,8 +142,11 @@ func decodeHighReceipt(b []byte, src timeline2.Source) (highReceipt, error) {
 	} else if r.StillProof != nil {
 		return highReceipt{}, errors.New("unexpected still receipt")
 	}
+	if paired && (!timeline2.PairedPilotSource(src) || r.Normalized != nil || r.Bytes > streammedia.NativePairedSourceBytes) {
+		return highReceipt{}, errors.New("unsupported linked original receipt")
+	}
 	if src.Audio != nil {
-		if src.Video != nil || r.PCM == nil || r.PCM.Samples != src.Audio.DurationSamples || r.PCM.Bytes != r.PCM.Samples*4 || !hexDigest.MatchString(r.PCM.SHA256) {
+		if (!paired && src.Video != nil) || r.PCM == nil || r.PCM.Samples != src.Audio.DurationSamples || r.PCM.Bytes != r.PCM.Samples*4 || !hexDigest.MatchString(r.PCM.SHA256) {
 			return highReceipt{}, errors.New("PCM receipt mismatch")
 		}
 	} else if r.PCM != nil {
@@ -204,6 +210,9 @@ func (p *highProject) views(d timeline2.Document) []highSourceView {
 		kind := "video"
 		if s.Audio != nil {
 			kind = "audio"
+			if s.Video != nil {
+				kind = "paired-av"
+			}
 		}
 		v := highSourceView{AssetID: s.AssetID, Kind: kind, Label: "Original unavailable", Still: s.Still != nil}
 		if a := p.Records[s.AssetID]; a != nil {

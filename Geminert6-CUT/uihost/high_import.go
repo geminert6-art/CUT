@@ -140,7 +140,8 @@ func (h *highWorkspace) startImport(w http.ResponseWriter, r *http.Request, o ma
 	kind, d := str(o["kind"])
 	name, f := str(o["label"])
 	size, g := num(o["bytes"])
-	if a != nil || b != nil || c != nil || d != nil || f != nil || g != nil || !assetID.MatchString(req) || !assetID.MatchString(ws) || !assetID.MatchString(rev) || (kind != "video" && kind != "audio" && kind != "audio-normalized" && kind != "video-normalized" && kind != "video-normalized-confirm" && kind != "image") || size < 1 || size > highMaxAsset || (kind == "image" && size > stillmedia.MaxBytes) {
+	paired, pairedHost := h.nativeDirect.(nativeHighPairedHost)
+	if a != nil || b != nil || c != nil || d != nil || f != nil || g != nil || !assetID.MatchString(req) || !assetID.MatchString(ws) || !assetID.MatchString(rev) || (kind != "video" && kind != "audio" && kind != "audio-normalized" && kind != "video-normalized" && kind != "video-normalized-confirm" && kind != "image" && !(pairedHost && kind == "paired-av")) || size < 1 || size > highMaxAsset || (kind == "image" && size > stillmedia.MaxBytes) {
 		fail(w, 400, "Invalid source receipt or byte ceiling")
 		return
 	}
@@ -163,6 +164,10 @@ func (h *highWorkspace) startImport(w http.ResponseWriter, r *http.Request, o ma
 	}
 	if h.active == nil || !h.pinned(o) || h.highBusy() || len(h.importRequests) >= 512 {
 		fail(w, 409, "Source selection requires current idle workspace")
+		return
+	}
+	if pairedHost && !paired.pairedImportAllowed(h, kind, size) {
+		fail(w, 409, "One selected paired MP4 is required")
 		return
 	}
 	if h.pilotLimited() {
@@ -352,7 +357,17 @@ func (h *highWorkspace) verifyImport(j *highImport) {
 	var stillProof *stillmedia.Info
 	if e == nil && i.Size() == j.Total {
 		t := streammedia.DirectTools{FFmpeg: h.tools.FFmpeg, FFprobe: h.tools.FFprobe}
-		if j.Kind == "image" {
+		if j.Kind == "paired-av" {
+			if _, ok := h.nativeDirect.(nativeHighPairedHost); !ok || locked == nil || j.native == nil {
+				e = errors.New("paired original is not a protected selection")
+			} else {
+				var proof streammedia.PCMEvidence
+				src, proof, e = streammedia.DiscoverProtectedPairedOriginal(ctx, t, path, j.AssetID, locked, j.Total)
+				if e == nil {
+					pcm = &proof
+				}
+			}
+		} else if j.Kind == "image" {
 			raw, x := readFileBounded(path, stillmedia.MaxBytes)
 			e = x
 			if e == nil {

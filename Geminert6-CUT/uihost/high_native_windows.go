@@ -14,15 +14,15 @@ import (
 )
 
 type windowsHighCollection struct {
-	root, projects *timeline2.WindowsHighStorage
-	path           string
-	cache          map[string]*windowsHighProject
-	effects        bool
+	root, projects  *timeline2.WindowsHighStorage
+	path            string
+	cache           map[string]*windowsHighProject
+	effects, paired bool
 }
 type windowsHighProject struct {
-	proj, assets *timeline2.WindowsHighStorage
-	path         string
-	effects      bool
+	proj, assets    *timeline2.WindowsHighStorage
+	path            string
+	effects, paired bool
 }
 
 // Not used by main.go, the installed launcher or any public runtime switch.
@@ -48,7 +48,7 @@ func newWindowsHighWorkspaceForTests(path string, t mediaTools) (*highWorkspace,
 
 func initWindowsHighCollection(root *timeline2.WindowsHighStorage, path string, t mediaTools, fresh bool, marker string) (*highWorkspace, error) {
 	var err error
-	c := &windowsHighCollection{root: root, path: path, cache: map[string]*windowsHighProject{}, effects: marker == windowsEffectsMarker || marker == windowsEffectsRoomMarker}
+	c := &windowsHighCollection{root: root, path: path, cache: map[string]*windowsHighProject{}, effects: marker == windowsEffectsMarker || marker == windowsEffectsRoomMarker, paired: marker == windowsPairedMarker}
 	accepted := false
 	defer func() {
 		if !accepted {
@@ -147,7 +147,7 @@ func (c *windowsHighCollection) Project(id string) (nativeHighProject, error) {
 		proj.Close()
 		return nil, err
 	}
-	p := &windowsHighProject{proj: proj, assets: as, path: filepath.Join(c.path, "projects", id), effects: c.effects}
+	p := &windowsHighProject{proj: proj, assets: as, path: filepath.Join(c.path, "projects", id), effects: c.effects, paired: c.paired}
 	if err = p.Check(); err != nil {
 		as.Close()
 		proj.Close()
@@ -220,7 +220,7 @@ func (p *windowsHighProject) LoadRecord(ctx context.Context, src timeline2.Sourc
 	if err != nil {
 		return nil, err
 	}
-	r, err := decodeHighReceipt(b, src)
+	r, err := decodeHighReceiptProfile(b, src, p.paired)
 	if err != nil || r.Normalized != nil {
 		return nil, errors.New("unqualified native normalized source")
 	}
