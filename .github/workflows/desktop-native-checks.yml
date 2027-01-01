@@ -10,16 +10,17 @@ on:
           - all
           - linux-long-software
           - windows-trim-installed
+          - windows-experimental-build
         default: windows
         required: true
 permissions:
   contents: read
 concurrency:
-  group: ${{ inputs.targets == 'windows-trim-installed' && 'cut-windows-trim-installed-host-qualification' || inputs.targets == 'linux-long-software' && 'cut-linux-long-software-qualification' || 'cut-desktop-host-qualification' }}
+  group: ${{ inputs.targets == 'windows-experimental-build' && 'cut-windows-experimental-build-only' || inputs.targets == 'windows-trim-installed' && 'cut-windows-trim-installed-host-qualification' || inputs.targets == 'linux-long-software' && 'cut-linux-long-software-qualification' || 'cut-desktop-host-qualification' }}
   cancel-in-progress: true
 jobs:
   host:
-    if: github.repository == 'geminert6-art/CUT' && github.event.repository.private == false && github.actor == github.repository_owner && inputs.targets != 'linux-long-software' && inputs.targets != 'windows-trim-installed'
+    if: github.repository == 'geminert6-art/CUT' && github.event.repository.private == false && github.actor == github.repository_owner && inputs.targets != 'linux-long-software' && inputs.targets != 'windows-trim-installed' && inputs.targets != 'windows-experimental-build'
     strategy:
       fail-fast: false
       matrix:
@@ -593,3 +594,55 @@ jobs:
           $ErrorActionPreference = 'Stop'
           & py -3.12 -B qa/windows/hosted_trim_qualification.py
           if ($LASTEXITCODE -ne 0) { throw 'Windows installed-host qualification failed or was refused. No release or native launcher certification.' }
+  windows-experimental-build-only:
+    # Separate owner-dispatched build-only artifact, no generated PE execution.
+    if: github.event_name == 'workflow_dispatch' && github.repository == 'geminert6-art/CUT' && github.event.repository.private == false && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && inputs.targets == 'windows-experimental-build'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    env:
+      GOTOOLCHAIN: local
+      GOPROXY: 'off'
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONNOUSERSITE: '1'
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Bounded build-only packaging verifier tests
+        shell: pwsh
+        working-directory: Geminert6-CUT
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & py -3.12 -B -s -m unittest discover -s packaging -p test_desktop_provenance.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop provenance gate failed' }
+          & py -3.12 -B -s -m unittest discover -s qa/windows -p test_experimental_build_only.py -v
+          if ($LASTEXITCODE -ne 0) { throw 'Build-only package verifier gate failed' }
+      - name: Build exact UNSIGNED EXPERIMENTAL ZIP and installer, inspect inert payload only
+        shell: pwsh
+        timeout-minutes: 18
+        working-directory: Geminert6-CUT
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & py -3.12 -B -s qa/windows/qualify_experimental_build.py
+          if ($LASTEXITCODE -ne 0) { throw 'Unsigned experimental build-only gate failed; no artifact approved' }
+      - name: Preserve explicitly unsigned experimental build-only candidate
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: CUT-Windows-UNSIGNED-EXPERIMENTAL-BUILD-ONLY-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/cut-windows-unsigned-experimental-build/CUT-windows-amd64-UNSIGNED-EXPERIMENTAL.zip
+            ${{ runner.temp }}/cut-windows-unsigned-experimental-build/CUT-windows-amd64-UNSIGNED-EXPERIMENTAL-setup.exe
+            ${{ runner.temp }}/cut-windows-unsigned-experimental-build/SHA256SUMS.txt
+            ${{ runner.temp }}/cut-windows-unsigned-experimental-build/BUILD-ONLY-QUALIFICATION.json
+          if-no-files-found: error
+          retention-days: 3
+          compression-level: 0
+          include-hidden-files: false

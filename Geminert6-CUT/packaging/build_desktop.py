@@ -11,6 +11,10 @@ ROOT=Path(__file__).resolve().parents[1]
 SUITE=ROOT.parent/'Geminert6-Suite-Format'
 TARGETS={'windows-amd64':('windows','amd64',0x8664),'macos-amd64':('darwin','amd64',0x01000007),'macos-arm64':('darwin','arm64',0x0100000c)}
 STATIC={'.html','.js','.mjs','.css','.svg','.json','.png','.webp','.ico','.woff2'}
+EXPERIMENTAL_ARGS=['--windows-trim-pilot','--windows-effects-pilot','--windows-linked-pilot']
+NSIS_NOTICE_SHA256='d2b03d11801736ff4fda2a1e215a13c324dca7fd76eb948ae7d835000fe339d3'
+EXPERIMENTAL_SCOPE='UNSIGNED EXPERIMENTAL Windows build-only candidate; no installed runtime certification'
+EXPERIMENTAL_START='Geminert6 CUT — UNSIGNED EXPERIMENTAL Windows build-only candidate\n\nNot a released or certified installer. Default CUT remains unchanged. The optional Trim Pilot, Effects Room and Linked Edit Room shortcuts open distinct narrowly qualified experimental paths, not the ordinary editor. A clean standard non-elevated, non-administrator native Windows x64 account and the matching local pinned Gyan 7.1.1 archive, ffmpeg.exe and ffprobe.exe are required for the experimental rooms. No media tools are bundled. No hardware, UHD/240fps, long project, signing or installed UI claims. Keep the executable and UI directory together. Projects remain separately owned. Do not install on a valuable existing profile or distribute as a release before separate standard-user acceptance.\n\nExplicit launcher arguments:\n--windows-trim-pilot\n--windows-effects-pilot\n--windows-linked-pilot\n'
 
 def sha(p:Path)->str:
     h=hashlib.sha256()
@@ -109,7 +113,7 @@ def source_inventory():
             if not regular(p):continue
             rel=p.relative_to(base)
             if not include_rel(rel):continue
-            if p.suffix in ('.go','.mod','.sum','.work') or p.name in ('LICENSE','NOTICE') or (prefix=='CUT' and rel.parts[0]=='packaging' and p.suffix in ('.py','.nsi')) or (prefix=='CUT' and rel.parts[0]=='ui' and p.suffix in STATIC and not any('.test.' in x for x in rel.parts)):
+            if p.suffix in ('.go','.mod','.sum','.work') or p.name in ('LICENSE','NOTICE') or (prefix=='CUT' and rel.parts[0]=='packaging' and (p.suffix in ('.py','.nsi') or rel.as_posix()=='packaging/NSIS-3.11-NOTICES.txt')) or (prefix=='CUT' and rel.parts[0]=='ui' and p.suffix in STATIC and not any('.test.' in x for x in rel.parts)):
                 inventory[prefix+'/'+rel.as_posix()]=sha(p)
         embedded=source_embedding(base,prefix)
         for key,p in embedded.items():inventory[prefix+'/'+key]=sha(p)
@@ -188,8 +192,8 @@ def nsis_lists(payload:Path,install:Path,remove:Path):
     install.write_text('\n'.join(entries)+'\n');remove.write_text('\n'.join(deletions)+'\n')
 
 def main():
-    ap=argparse.ArgumentParser();ap.add_argument('--target',choices=TARGETS,required=True);ap.add_argument('--go',type=Path,required=True);ap.add_argument('--out',type=Path,required=True);ap.add_argument('--makensis',type=Path);ap.add_argument('--nsis-dir',type=Path);ap.add_argument('--include-windows-trim-shortcut',action='store_true',help='private Windows x64 native qualification installer only');a=ap.parse_args()
-    if a.include_windows_trim_shortcut and (a.target!='windows-amd64' or not a.makensis):ap.error('the separate trim shortcut requires an explicit Windows x64 installer build')
+    ap=argparse.ArgumentParser();ap.add_argument('--target',choices=TARGETS,required=True);ap.add_argument('--go',type=Path,required=True);ap.add_argument('--out',type=Path,required=True);ap.add_argument('--makensis',type=Path);ap.add_argument('--nsis-dir',type=Path);modes=ap.add_mutually_exclusive_group();modes.add_argument('--include-windows-trim-shortcut',action='store_true',help='private Windows x64 native qualification installer only');modes.add_argument('--include-windows-experimental-shortcuts',action='store_true',help='explicit unsigned experimental Windows build-only qualification installer');a=ap.parse_args()
+    if (a.include_windows_trim_shortcut or a.include_windows_experimental_shortcuts) and (a.target!='windows-amd64' or not a.makensis):ap.error('separate experimental shortcuts require an explicit Windows x64 installer build')
     a.out=a.out.resolve();go=a.go.resolve(strict=True)
     if a.out.exists() or not a.out.parent.is_dir():raise RuntimeError('choose new output directory under existing parent')
     osname,arch,machine=TARGETS[a.target];env={**os.environ,'GOTOOLCHAIN':'local','GOWORK':str(ROOT/'go.work'),'GOPROXY':'off','GOENV':'off','GOOS':osname,'GOARCH':arch,'CGO_ENABLED':'0'}
@@ -208,16 +212,25 @@ def main():
         shutil.copyfile(ROOT/'LICENSE',payload/'LICENSE.txt');shutil.copyfile(ROOT/'NOTICE',payload/'NOTICE.txt');shutil.copyfile(SUITE/'LICENSE',payload/'Suite-Format-LICENSE.txt');shutil.copyfile(goroot/'LICENSE',payload/'Go-LICENSE.txt');shutil.copyfile(goroot/'PATENTS',payload/'Go-PATENTS.txt')
         copy_font_notices(payload)
         (payload/'START-HERE.txt').write_text('Geminert6 CUT — unsigned development build\n\nInstall FFmpeg and ffprobe separately; no binaries or codecs are bundled. Keep the executable and UI directory together. Start CUT. Projects remain in your local application support directory, separate from this app. Use Quit CUT in the editor when closing it. The packaging process only proves cross-compilation; it does not certify native operation or signing.\n')
+        if a.include_windows_experimental_shortcuts:
+            (payload/'START-HERE.txt').write_text(EXPERIMENTAL_START,encoding='utf-8',newline='\n')
+            nsis_notice=pinned_embed_path(ROOT,Path('packaging/NSIS-3.11-NOTICES.txt'))
+            if sha(nsis_notice)!=NSIS_NOTICE_SHA256:raise RuntimeError('reviewed NSIS license notice changed')
+            shutil.copyfile(nsis_notice,payload/'NSIS-3.11-NOTICES.txt')
         if osname=='darwin':
             (payload.parent/'Info.plist').write_bytes(plistlib.dumps({'CFBundleName':'CUT','CFBundleDisplayName':'CUT Development','CFBundleIdentifier':'art.geminert6.cut.development','CFBundleVersion':'1','CFBundleShortVersionString':'0.1.0','CFBundlePackageType':'APPL','CFBundleExecutable':'CUT','LSMinimumSystemVersion':'12.0','NSHighResolutionCapable':True}))
         if source_inventory()!=before:raise RuntimeError('source changed during build; freeze and retry')
         manifest={'scope':'unsigned development source cross-build; target runtime not verified','target':a.target,'go':version,'source':before,'payload':payload_manifest(tree),'externalDependencies':['FFmpeg','FFprobe','local browser'],'codecBinariesBundled':False}
+        label='development'
+        if a.include_windows_experimental_shortcuts:
+            label='UNSIGNED-EXPERIMENTAL';manifest['scope']=EXPERIMENTAL_SCOPE;manifest['experimentalShortcutArgs']=EXPERIMENTAL_ARGS
         (payload/'BUILD-MANIFEST.json').write_text(json.dumps(manifest,sort_keys=True,indent=2)+'\n')
-        archive=stage/f'CUT-{a.target}-development.zip';zip_tree(tree,archive);outputs=[archive]
+        archive=stage/f'CUT-{a.target}-{label}.zip';zip_tree(tree,archive);outputs=[archive]
         if osname=='windows' and a.makensis:
             if not a.nsis_dir:raise RuntimeError('explicit NSIS directory required')
-            ins,rem=stage/'install.nsh',stage/'remove.nsh';nsis_lists(payload,ins,rem);exe=stage/'CUT-windows-amd64-development-setup.exe';nenv={**os.environ,'NSISDIR':str(a.nsis_dir.resolve(strict=True))}
-            run([a.makensis.resolve(strict=True),'-V2',*(['-DCUT_ENABLE_WINDOWS_TRIM_PILOT'] if a.include_windows_trim_shortcut else []),f'-DRESULT={exe}',f'-DINSTALL_LIST={ins}',f'-DREMOVE_LIST={rem}',ROOT/'packaging/installer.nsi'],nenv)
+            ins,rem=stage/'install.nsh',stage/'remove.nsh';nsis_lists(payload,ins,rem);exe=stage/f'CUT-windows-amd64-{label}-setup.exe';nenv={**os.environ,'NSISDIR':str(a.nsis_dir.resolve(strict=True))}
+            extra=(['-NOCONFIG','-DCUT_ENABLE_WINDOWS_EXPERIMENTAL_ROOMS'] if a.include_windows_experimental_shortcuts else ['-DCUT_ENABLE_WINDOWS_TRIM_PILOT'] if a.include_windows_trim_shortcut else [])
+            run([a.makensis.resolve(strict=True),'-V2',*extra,f'-DRESULT={exe}',f'-DINSTALL_LIST={ins}',f'-DREMOVE_LIST={rem}',ROOT/'packaging/installer.nsi'],nenv)
             if not regular(exe) or exe.read_bytes()[:2]!=b'MZ':raise RuntimeError('NSIS failed to produce Windows installer')
             outputs.append(exe)
         a.out.mkdir();sums=[]

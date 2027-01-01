@@ -2,7 +2,11 @@
 Unicode true
 !include "MUI2.nsh"
 !include "x64.nsh"
+!ifdef CUT_ENABLE_WINDOWS_EXPERIMENTAL_ROOMS
+Name "Geminert6 CUT (UNSIGNED EXPERIMENTAL)"
+!else
 Name "Geminert6 CUT (Development)"
+!endif
 OutFile "${RESULT}"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
@@ -15,10 +19,19 @@ VIAddVersionKey /LANG=1033 "ProductName" "Geminert6 CUT"
 VIAddVersionKey /LANG=1033 "ProductVersion" "0.1.0 development"
 VIAddVersionKey /LANG=1033 "FileVersion" "0.1.0.0"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "Geminert6 contributors; Apache License 2.0"
+!ifdef CUT_ENABLE_WINDOWS_EXPERIMENTAL_ROOMS
+VIAddVersionKey /LANG=1033 "FileDescription" "CUT build-only per-user installer (UNSIGNED EXPERIMENTAL)"
+!else
 VIAddVersionKey /LANG=1033 "FileDescription" "CUT development per-user installer (unsigned)"
+!endif
 !define MUI_ABORTWARNING
+!ifdef CUT_ENABLE_WINDOWS_EXPERIMENTAL_ROOMS
+!define MUI_WELCOMEPAGE_TITLE "Install CUT (UNSIGNED EXPERIMENTAL)"
+!define MUI_WELCOMEPAGE_TEXT "Build-only qualification candidate, not a certified release.$\r$\n$\r$\nThe ordinary CUT entry remains unchanged; Trim, Effects and Linked Edit Room are separate experimental shortcuts. The experimental rooms require a clean standard non-administrator Windows x64 account and matching verified local media tools. No codecs included. Actual standard-user installation, UI and signing acceptance remain unverified."
+!else
 !define MUI_WELCOMEPAGE_TITLE "Install CUT (Development)"
 !define MUI_WELCOMEPAGE_TEXT "A local-first editing workspace from Geminert6.$\r$\n$\r$\nThis development build installs only for your Windows account. It requires separately installed FFmpeg and ffprobe; no codec binaries are included. Projects remain separate from the app. This unsigned build has not been certified on physical Windows hardware."
+!endif
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -42,6 +55,22 @@ Section "CUT" SEC_MAIN
     SetErrorLevel 5
     Abort
   install_new:
+!ifdef CUT_ENABLE_WINDOWS_EXPERIMENTAL_ROOMS
+  ; Refuse existing owned shortcuts or uninstall registration as well as
+  ; an existing target directory. Neither ordinary nor old Trim mode changes.
+  IfFileExists "$SMPROGRAMS\Geminert6 CUT Dev.lnk" refuse_existing
+  IfFileExists "$SMPROGRAMS\Geminert6 CUT Trim Pilot (experimental).lnk" refuse_existing
+  IfFileExists "$SMPROGRAMS\Geminert6 CUT Effects Room (experimental).lnk" refuse_existing
+  IfFileExists "$SMPROGRAMS\Geminert6 CUT Linked Edit Room (experimental).lnk" refuse_existing
+  ClearErrors
+  EnumRegValue $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Geminert6CUTDev" 0
+  IfErrors fresh_registration refuse_existing
+  refuse_existing:
+    MessageBox MB_ICONSTOP "An existing CUT shortcut or uninstall registration was found. Use a clean standard-user account for experimental qualification. Nothing was replaced." /SD IDOK
+    SetErrorLevel 5
+    Abort
+  fresh_registration:
+!endif
   SetOutPath "$INSTDIR"
   !include "${INSTALL_LIST}"
   SetOutPath "$INSTDIR"
@@ -50,10 +79,20 @@ Section "CUT" SEC_MAIN
   FileClose $0
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortCut "$SMPROGRAMS\Geminert6 CUT Dev.lnk" "$INSTDIR\CUT.exe"
+!ifdef CUT_ENABLE_WINDOWS_EXPERIMENTAL_ROOMS
+  CreateShortCut "$SMPROGRAMS\Geminert6 CUT Trim Pilot (experimental).lnk" "$INSTDIR\CUT.exe" "--windows-trim-pilot"
+  CreateShortCut "$SMPROGRAMS\Geminert6 CUT Effects Room (experimental).lnk" "$INSTDIR\CUT.exe" "--windows-effects-pilot"
+  CreateShortCut "$SMPROGRAMS\Geminert6 CUT Linked Edit Room (experimental).lnk" "$INSTDIR\CUT.exe" "--windows-linked-pilot"
+!else
 !ifdef CUT_ENABLE_WINDOWS_TRIM_PILOT
   CreateShortCut "$SMPROGRAMS\Geminert6 CUT Trim Pilot (experimental).lnk" "$INSTDIR\CUT.exe" "--windows-trim-pilot"
 !endif
+!endif
+!ifdef CUT_ENABLE_WINDOWS_EXPERIMENTAL_ROOMS
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Geminert6CUTDev" "DisplayName" "Geminert6 CUT (UNSIGNED EXPERIMENTAL)"
+!else
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Geminert6CUTDev" "DisplayName" "Geminert6 CUT (Development)"
+!endif
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Geminert6CUTDev" "Publisher" "Geminert6"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Geminert6CUTDev" "DisplayVersion" "0.1.0 dev"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Geminert6CUTDev" "InstallLocation" "$INSTDIR"
@@ -82,8 +121,14 @@ Section "Uninstall"
   Delete "$INSTDIR\.cut-dev-install"
   Delete "$INSTDIR\Uninstall.exe"
   Delete "$SMPROGRAMS\Geminert6 CUT Dev.lnk"
+!ifdef CUT_ENABLE_WINDOWS_EXPERIMENTAL_ROOMS
+  Delete "$SMPROGRAMS\Geminert6 CUT Trim Pilot (experimental).lnk"
+  Delete "$SMPROGRAMS\Geminert6 CUT Effects Room (experimental).lnk"
+  Delete "$SMPROGRAMS\Geminert6 CUT Linked Edit Room (experimental).lnk"
+!else
 !ifdef CUT_ENABLE_WINDOWS_TRIM_PILOT
   Delete "$SMPROGRAMS\Geminert6 CUT Trim Pilot (experimental).lnk"
+!endif
 !endif
   RMDir "$INSTDIR"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Geminert6CUTDev"

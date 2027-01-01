@@ -43,3 +43,54 @@ install/uninstall file lists using only disposable notice payloads; unknown,
 missing, empty, linked, altered-font and altered-notice cases refuse.
 This is a source/packaging correction, not a native installer acceptance
 result, and does not turn on any experimental editor or add shortcuts.
+
+## Explicit unsigned experimental Windows build-only qualification
+
+Ordinary packaging and the separate previous Trim-only qualification remain
+unchanged. Third opt-in `--include-windows-experimental-shortcuts` produces
+clearly named **UNSIGNED-EXPERIMENTAL** ZIP/setup artifacts and the ordinary
+shortcut plus separate Trim, Effects and Linked shortcuts. Each passes just
+one explicit pilot flag; none is default. The existing per-user no-overwrite
+installer retains its exact install folder, `RequestExecutionLevel user` and
+explicit uninstallation inventory, and experimental mode additionally
+refuses already existing owned shortcut names or uninstall registration.
+Experimental room startup and standard-user/media policies are unchanged.
+
+Owner-only public manual `windows-experimental-build` dispatch selects only
+the new independent build-only job; no installed gate, media-tool downloads,
+account/elevation changes, system install, signing or release. Use existing
+pinned Go 1.27.5 and preinstalled NSIS 3.11 / 7-Zip 25.01 from Windows known
+Program Files roots. Missing/mismatched tools cause refusal; no substitute
+or package bootstrap. The explicit local Linux rehearsal uses already reviewed
+local tool snapshots only and remains a cross-build. No generated setup,
+uninstaller, launcher or host is executed.
+
+The verifier checks clean exact tracked source and unchanged tool hashes,
+compile-only shortcut modes (1 ordinary, 2 Trim-only, 4 experimental), exact
+ZIP allowlist/CRC/digests, source UI/license copies, pinned embedded font and
+notice provenance, unsigned PE machine/subsystem and the compiled NSIS
+`asInvoker` marker. Independently list and extract NSIS as inert data to a
+fresh temporary directory; all payload bytes must equal the ZIP and three
+fixed NSIS internal resources must match the local NSIS resources. The x86
+NSIS wrapper carries actual x64 host and launcher. The verbatim NSIS 3.11-1
+Debian distribution notice (including contributor licenses/LZMA exception)
+is hash-pinned alongside CUT, Suite, Go and caption font licenses. This is
+not a distribution certification. No FFmpeg/ffprobe binaries or user/project
+files are included. Successful CI retains only exact named candidate ZIP and
+setup, SHA256SUMS and sanitized build-only receipt for three days; not released.
+
+Tests: `python -B -s -m unittest discover -s packaging -p test_desktop_provenance.py -v`
+and `python -B -s -m unittest discover -s qa/windows -p test_experimental_build_only.py -v`.
+Local explicit verifier: `qa/windows/qualify_experimental_build.py --local-rehearsal --go ... --nsis ... --nsisdir ... --seven ... --out <fresh ordinary path> --commit <exact clean SHA>`.
+
+**Separate installed standard-user acceptance remains required.** The prior
+hosted installed gate refused elevated runner before install; do not bypass.
+With separately approved clean native x64 Windows VM and genuine standard
+non-elevated non-admin user, verify exact source/build hashes, pristine app
+and pilot folders, pinned Gyan archive and matching local tools, ordinary
+entry and each explicit shortcut separately, dialogs, trim/grade/paired
+export, cancel/stale scope, quit/reopen and unchanged original/previous
+output/other rooms. The existing installed Trim fixture cannot certify
+Effects/Linked startup or shortcut execution. Don't use valuable existing
+profiles or alter accounts/permissions. Signing, physical devices, actual
+installed UI, hardware acceleration, UHD240 and long projects unqualified.
