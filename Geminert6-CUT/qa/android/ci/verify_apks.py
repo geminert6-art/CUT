@@ -76,9 +76,10 @@ PAIRED_EDITOR_RUNNER = "org.geminert6.cut.PairedEditorQualification"
 LOOK_RUNNER = "org.geminert6.cut.PairedLookQualification"
 
 LOOK_UI_RUNNER = "org.geminert6.cut.LookEditorQualification"
-def validate_instrumentation(xml,paired_av=False,paired_ui=False,look=False,look_ui=False):
-    require(sum(map(bool,(paired_av,paired_ui,look,look_ui)))<=1,"separate paired runner identities required")
-    expected = NATIVE_RUNNERS | ({PAIRED_RUNNER} if paired_av else set()) | ({PAIRED_EDITOR_RUNNER} if paired_ui else set()) | ({LOOK_RUNNER} if look else set()) | ({LOOK_UI_RUNNER} if look_ui else set())
+CUBE3D_RUNNER = "org.geminert6.cut.PairedCube3DQualification"
+def validate_instrumentation(xml,paired_av=False,paired_ui=False,look=False,look_ui=False,cube3d=False):
+    require(sum(map(bool,(paired_av,paired_ui,look,look_ui,cube3d)))<=1,"separate paired runner identities required")
+    expected = NATIVE_RUNNERS | ({PAIRED_RUNNER} if paired_av else set()) | ({PAIRED_EDITOR_RUNNER} if paired_ui else set()) | ({LOOK_RUNNER} if look else set()) | ({LOOK_UI_RUNNER} if look_ui else set()) | ({CUBE3D_RUNNER} if cube3d else set())
     starts=list(re.finditer(r"(?m)^([ \t]*)E: instrumentation\b[^\n]*$",xml))
     require(len(starts)==len(expected),"qualification instrumentation runner count mismatch")
     names=set()
@@ -148,8 +149,8 @@ def validate_look_editor_entry(xml, expected):
         return False
     return validate_paired_editor_entry(mapped,True)
 
-def actual(bt,app,test,software_ui=False,paired_av=False,paired_ui=False,look=False,look_ui=False):
-    require(sum(map(bool,(software_ui,paired_av,paired_ui,look,look_ui)))<=1,"separate software QA scopes are exclusive")
+def actual(bt,app,test,software_ui=False,paired_av=False,paired_ui=False,look=False,look_ui=False,cube3d=False):
+    require(sum(map(bool,(software_ui,paired_av,paired_ui,look,look_ui,cube3d)))<=1,"separate software QA scopes are exclusive")
     fps=[]
     for p,package in ((app,"org.geminert6.cut"),(test,"org.geminert6.cut.qualification")):
         require(p.is_file() and not p.is_symlink() and 0<p.stat().st_size<=128<<20,"bounded regular signed QA APK required")
@@ -181,6 +182,8 @@ def actual(bt,app,test,software_ui=False,paired_av=False,paired_ui=False,look=Fa
                 dex=b"".join(z.read(n) for n in names if re.fullmatch(r"classes[0-9]*\.dex",n))
                 for name in (b"Lorg/geminert6/cut/LookEditorActivity;",b"Lorg/geminert6/cut/LookEditorStore;",b"Lorg/geminert6/cut/LookEditorFixtureProvider;"):
                     require((name in dex)==look_ui,"look UI code in wrong build")
+                for name in (b"Lorg/geminert6/cut/SoftwareCube3D;",b"Lorg/geminert6/cut/Cube3DRender;"):
+                    require((name in dex)==cube3d,"3D grade code in wrong build")
                 expected={"lib/arm64-v8a/libgojni.so":183,"lib/x86_64/libgojni.so":62}
                 libs={n for n in names if re.fullmatch(r"lib/[^/]+/[^/]+\.so",n)}
                 require(libs==set(expected),"expected exactly arm64 and x86_64 native bridge libraries")
@@ -190,7 +193,7 @@ def actual(bt,app,test,software_ui=False,paired_av=False,paired_ui=False,look=Fa
             else:
                 require("assets/silent.mp4" in names and "assets/tone.mp4" in names and "assets/tone-reference.pcm" in names,"synthetic qualification media missing")
                 xml=checked([bt/"aapt2","dump","xmltree",p,"--file","AndroidManifest.xml"])
-                validate_instrumentation(xml,paired_av,paired_ui,look,look_ui)
+                validate_instrumentation(xml,paired_av,paired_ui,look,look_ui,cube3d)
                 looks={"assets/amber-print.cube":32768,"assets/look-source.mp4":16<<20,"assets/look-plain.bin":3840,"assets/look-expected.bin":3840,"assets/look-audio.pcm":256000}
                 require(set(names)&set(looks)==(set(looks) if look or look_ui else set()),"look fixtures outside their dedicated APK")
                 if look or look_ui:
@@ -200,6 +203,12 @@ def actual(bt,app,test,software_ui=False,paired_av=False,paired_ui=False,look=Fa
                 edit_files={"assets/look-half.bin","assets/unsupported-3d.cube"}
                 require(set(names)&edit_files==(edit_files if look_ui else set()),"editable grade fixtures in wrong scope")
                 if look_ui:require(z.getinfo("assets/look-half.bin").file_size==3840 and 0<z.getinfo("assets/unsupported-3d.cube").file_size<=1024,"editable fixture bounds")
+                cube_assets={"assets/cube-source.mp4":16<<20,"assets/crossmix.cube":512<<10,"assets/cube-audio.pcm":256000,"assets/cube-zero.bin":3840,"assets/cube-half.bin":3840,"assets/cube-full.bin":3840}
+                require(set(names)&set(cube_assets)==(set(cube_assets) if cube3d else set()),"3D assets outside their separate build")
+                if cube3d:
+                    for n,limit in cube_assets.items():
+                        size=z.getinfo(n).file_size
+                        require((0<size<=limit) if n.endswith((".mp4",".cube")) else size==limit,"3D fixture bounds")
                 pairfiles={"assets/paired-av.mp4","assets/paired-reference-trim.pcm"}
                 require((set(names)&pairfiles)==(pairfiles if paired_av or paired_ui else set()),"isolated paired fixtures in wrong scope")
                 if paired_av or paired_ui:require(0<z.getinfo("assets/paired-av.mp4").file_size<=96<<20 and z.getinfo("assets/paired-reference-trim.pcm").file_size==256000,"invalid isolated paired fixture bounds")
@@ -214,6 +223,7 @@ def actual(bt,app,test,software_ui=False,paired_av=False,paired_ui=False,look=Fa
             "softwareUiInstrumentationRunner":"org.geminert6.cut.qualification/org.geminert6.cut.SoftwareUiEditorQualification",
             "softwareUiQaBuild":software_ui,"softwareUiFixtureProviderPrivate":bool(software_ui and provider_private),
             **({"pairedUiQaBuild":True,"pairedUiLauncherVerified":True,"pairedUiFixtureProviderPrivate":provider_private,"pairedUiInstrumentationRunner":"org.geminert6.cut.qualification/"+PAIRED_EDITOR_RUNNER} if paired_ui else {}),
+            **({"pairedCube3dQaBuild":True,"pairedCube3dRunner":"org.geminert6.cut.qualification/"+CUBE3D_RUNNER} if cube3d else {}),
             **({"pairedLookEditorQaBuild":True,"pairedLookEditorRunner":"org.geminert6.cut.qualification/"+LOOK_UI_RUNNER,"pairedLookEditorProviderPrivate":provider_private,"pairedLookEditorLauncherVerified":True} if look_ui else {}),
             **({"pairedLookQaBuild":True,"pairedLookInstrumentationRunner":"org.geminert6.cut.qualification/"+LOOK_RUNNER} if look else {}),
             **({"pairedAvQaBuild":True,"pairedAvInstrumentationRunner":"org.geminert6.cut.qualification/"+PAIRED_RUNNER} if paired_av else {})}
@@ -227,7 +237,8 @@ def main():
     p.add_argument("--paired-ui",action="store_true")
     p.add_argument("--paired-look",action="store_true")
     p.add_argument("--paired-look-ui",action="store_true")
-    a=p.parse_args();v=actual(a.build_tools.resolve(),a.app.absolute(),a.test.absolute(),a.software_ui,a.paired_av,a.paired_ui,a.paired_look,a.paired_look_ui)
+    p.add_argument("--paired-cube3d",action="store_true")
+    a=p.parse_args();v=actual(a.build_tools.resolve(),a.app.absolute(),a.test.absolute(),a.software_ui,a.paired_av,a.paired_ui,a.paired_look,a.paired_look_ui,a.paired_cube3d)
     with a.out.open("x") as f:json.dump(v,f,sort_keys=True,indent=2);f.write("\n")
     print("Matched disposable signer, actual APK signatures/SDK/ABIs/16KiB ELF and ZIP alignment, no permissions, qualification runner verified.")
 

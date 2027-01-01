@@ -26,11 +26,13 @@ export CUT_ANDROID_PAIRED_AV_QA=0
 export CUT_ANDROID_PAIRED_UI_QA=0
 export CUT_ANDROID_PAIRED_LOOK_QA=0
 export CUT_ANDROID_PAIRED_LOOK_UI_QA=0
+export CUT_ANDROID_PAIRED_CUBE3D_QA=0
 case "$MODE" in
   r0) AGGREGATE=aggregate.py; export CUT_ANDROID_HIGH_FIXTURES=0 ;;
   high-profile) AGGREGATE=aggregate_high.py; export CUT_ANDROID_HIGH_FIXTURES=1 ;;
   software-only) AGGREGATE=aggregate_software.py; export CUT_ANDROID_HIGH_FIXTURES=0 ;;
   software-pair-ui) AGGREGATE=aggregate_paired_editor.py; export CUT_ANDROID_HIGH_FIXTURES=0 CUT_ANDROID_PAIRED_UI_QA=1 ;;
+  software-pair-cube3d) AGGREGATE=aggregate_cube3d.py; export CUT_ANDROID_HIGH_FIXTURES=0 CUT_ANDROID_PAIRED_CUBE3D_QA=1 ;;
   software-pair-look-ui) AGGREGATE=aggregate_look_editor.py; export CUT_ANDROID_HIGH_FIXTURES=0 CUT_ANDROID_PAIRED_LOOK_UI_QA=1 ;;
   software-pair-look) AGGREGATE=aggregate_look.py; export CUT_ANDROID_HIGH_FIXTURES=0 CUT_ANDROID_PAIRED_LOOK_QA=1 ;;
   software-pair) AGGREGATE=aggregate_paired_av.py; export CUT_ANDROID_HIGH_FIXTURES=0 CUT_ANDROID_PAIRED_AV_QA=1 ;;
@@ -156,7 +158,7 @@ for module in "$CUT/platform/android/bridge" "$CUT/bundle" "$SUITE"; do
   (cd "$module" && private_step 'Go module checksum verification' "$W/module.log" go mod verify)
 done
 private_step 'MediaContract/Go bridge host tests' "$W/host-tests.log" bash "$CUT/platform/android/tests/run-host.sh"
-if [[ "$MODE" == high-profile || "$MODE" == software-only || "$MODE" == software-ui || "$MODE" == software-pair || "$MODE" == software-pair-ui || "$MODE" == software-pair-look || "$MODE" == software-pair-look-ui ]];then
+if [[ "$MODE" == high-profile || "$MODE" == software-only || "$MODE" == software-ui || "$MODE" == software-pair || "$MODE" == software-pair-ui || "$MODE" == software-pair-look || "$MODE" == software-pair-look-ui || "$MODE" == software-pair-cube3d ]];then
   # The archived build tree deliberately has no .github directory. Read
   # only these two exact reviewed workflow blobs from the checked commit
   # into a separate private folder; the static test must still compare
@@ -175,6 +177,8 @@ if [[ "$MODE" == high-profile || "$MODE" == software-only || "$MODE" == software
     private_step 'Software-only evidence parser unit tests' "$W/software-parser.log" env CUT_QA_WORKFLOW_SOURCE_ROOT="$WORKFLOW_REVIEW" python3 "$CUT/qa/android/test_software_profile.py"
   elif [[ "$MODE" == software-pair-ui ]];then
     private_step 'Paired editor evidence parser and aggregate tests' "$W/pair-ui-parser.log" env CUT_QA_WORKFLOW_SOURCE_ROOT="$WORKFLOW_REVIEW" python3 "$CUT/qa/android/test_paired_editor.py"
+  elif [[ "$MODE" == software-pair-cube3d ]];then
+    private_step 'Isolated 3D RGB lattice evidence contract tests' "$W/cube3d-parser.log" env CUT_QA_WORKFLOW_SOURCE_ROOT="$WORKFLOW_REVIEW" python3 "$CUT/qa/android/test_cube3d.py"
   elif [[ "$MODE" == software-pair-look-ui ]];then
     private_step 'Isolated editable color UI evidence contracts' "$W/look-ui-parser.log" env CUT_QA_WORKFLOW_SOURCE_ROOT="$WORKFLOW_REVIEW" python3 "$CUT/qa/android/test_look_editor.py"
   elif [[ "$MODE" == software-pair-look ]];then
@@ -208,6 +212,8 @@ PHASE=fixture-media
 private_step 'Actual embedded synthetic media frame grid/color/sample verification' "$W/fixture-media.log"   python3 "$CI/verify_fixture_media.py" --qualification-apk "$W/signed/test.apk" --out "$W/fixtures.json"
 if [[ "$MODE" == high-profile ]];then
   private_step 'Independent actual high-profile synthetic fixture clocks and motion' "$W/high-fixture-media.log" python3 "$CI/verify_high_fixture.py" --qualification-apk "$W/signed/test.apk" --out "$W/high-fixtures.json"
+elif [[ "$MODE" == software-pair-cube3d ]];then
+  private_step 'Independent trilinear RGB lattice charts and stereo reference' "$W/cube3d-fixture.log" bash "$CUT/platform/android/tests/cube3d/run-host.sh" "$W/signed/test.apk" "$W/cube3d-fixture.json"
 elif [[ "$MODE" == software-pair-look-ui ]];then
   private_step 'Independent source color/audio and typed grade references' "$W/look-ui-fixture.log" bash "$CUT/platform/android/tests/lookui/run-host.sh" "$W/signed/test.apk" "$W/look-ui-fixture.json"
 elif [[ "$MODE" == software-pair-look ]];then

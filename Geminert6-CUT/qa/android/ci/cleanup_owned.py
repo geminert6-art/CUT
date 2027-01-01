@@ -89,6 +89,8 @@ def finish_summary(path,status):
             gate["softwareOnlyUiQualified"]=False;gate["syntheticContentResolverQualified"]=False;gate["hardwareQualified"]=False;gate["passed"]=False
         if isinstance(gate,dict) and "pairedEditorSoftwareQualified" in gate:
             gate["pairedEditorSoftwareQualified"]=False;gate["syntheticPairedContentResolverQualified"]=False;gate["passed"]=False
+        if isinstance(gate,dict) and "pairedCube3dSoftwareQualified" in gate:
+            gate["pairedCube3dSoftwareQualified"]=False;gate["typed3dStrengthQualified"]=False;gate["passed"]=False
         if isinstance(gate,dict) and "pairedLookEditorQualified" in gate:
             gate["pairedLookEditorQualified"]=False;gate["typedStrengthQualified"]=False;gate["passed"]=False
         if isinstance(gate,dict) and "pairedOneDimensionalLookQualified" in gate:
