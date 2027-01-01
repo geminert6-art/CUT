@@ -29,10 +29,11 @@ type DirectCaptionEvidence struct {
 	ReferenceRGBA, DecodedRGBA                               string
 }
 type styledAdmission struct {
-	track stylev2.Track
-	face  raster.Face
-	hash  string
-	bytes int
+	track   stylev2.Track
+	face    raster.Face
+	hash    string
+	bytes   int
+	prepare func(context.Context, string, raster.Face, stylev2.Cue, int, int) (*raster.Layer, error)
 }
 
 func admitStyled(d timeline2.Document, p timeline2.Plan, s *DirectCaptionSpec) (*styledAdmission, error) {
@@ -68,7 +69,7 @@ func admitStyled(d timeline2.Document, p timeline2.Plan, s *DirectCaptionSpec) (
 	}
 	face := s.Face
 	face.Bytes = append([]byte(nil), face.Bytes...)
-	return &styledAdmission{track, face, hex.EncodeToString(sha256Bytes(b)), int(pixels * 4)}, nil
+	return &styledAdmission{track: track, face: face, hash: hex.EncodeToString(sha256Bytes(b)), bytes: int(pixels * 4)}, nil
 }
 func sha256Bytes(b []byte) []byte { v := sha256.Sum256(b); return v[:] }
 
@@ -108,7 +109,11 @@ func (c *captionPainter) paint(frame int64, b []byte) (bool, error) {
 			continue
 		}
 		if c.layer == nil {
-			c.layer, e = raster.Prepare(c.ctx, c.t.FFmpeg, c.s.face, cue, c.p.Width, c.p.Height)
+			prepare := c.s.prepare
+			if prepare == nil {
+				prepare = raster.Prepare
+			}
+			c.layer, e = prepare(c.ctx, c.t.FFmpeg, c.s.face, cue, c.p.Width, c.p.Height)
 			if e != nil {
 				return false, e
 			}

@@ -30,8 +30,15 @@ type NativePairedProof struct {
 	OutputSHA256             string             `json:"outputSha256"`
 }
 
-func pairRenderProof(ctx context.Context, t DirectTools, sourcePath, outputPath string, p pairPlan, pcm io.ReadSeeker, expected PCMEvidence, out io.ReaderAt, size int64) (NativePairedProof, error) {
-	var z NativePairedProof
+type pairedAudioProof struct {
+	edit    AACEditEvidence
+	decoded AACDecodedEvidence
+}
+
+// The exact packet/edit-list/stereo proof is the same for neutral and
+// intentionally transformed video. Full visual proof is always separate.
+func verifyPairedAudio(ctx context.Context, t DirectTools, outputPath string, p pairPlan, pcm io.ReadSeeker, expected PCMEvidence, out io.ReaderAt, size int64) (pairedAudioProof, error) {
+	var z pairedAudioProof
 	if size < 1 || size > nativePairStreamCap {
 		return z, directFail("paired output size outside cap")
 	}
@@ -80,13 +87,22 @@ func pairRenderProof(ctx context.Context, t DirectTools, sourcePath, outputPath 
 	if audio.SourcePCMSHA256 != expected.SHA256 || audio.PrimingSamples != edit.PrimingSamples || audio.PresentedSamples != edit.PresentedSamples || audio.TerminalPaddingSamples != edit.TerminalPaddingSamples {
 		return z, directFail("paired AAC clock/reference proofs disagree")
 	}
+	return pairedAudioProof{edit, audio}, ctx.Err()
+}
+
+func pairRenderProof(ctx context.Context, t DirectTools, sourcePath, outputPath string, p pairPlan, pcm io.ReadSeeker, expected PCMEvidence, out io.ReaderAt, size int64) (NativePairedProof, error) {
+	var z NativePairedProof
+	a, e := verifyPairedAudio(ctx, t, outputPath, p, pcm, expected, out, size)
+	if e != nil {
+		return z, e
+	}
 	digest, e := pairRGB(ctx, t, p, sourcePath, outputPath)
 	if e != nil {
 		return z, e
 	}
 	return NativePairedProof{Profile: nativePairProfile, DocumentSHA256: p.documentHash, AssetID: p.assetID, LinkedGroup: p.group,
 		FirstSourceFrame: p.first, EndSourceFrame: p.end, FirstSourceSample: p.first * 1600, EndSourceSample: p.end * 1600,
-		Frames: p.plan.Frames, SelectedPCM: expected, AACEdit: edit, AACDecode: audio, StoredPresentedRGBSHA256: digest,
+		Frames: p.plan.Frames, SelectedPCM: expected, AACEdit: a.edit, AACDecode: a.decoded, StoredPresentedRGBSHA256: digest,
 		PixelComparisons: p.plan.Frames * 1280 * 720 * 3 * 2}, ctx.Err()
 }
 

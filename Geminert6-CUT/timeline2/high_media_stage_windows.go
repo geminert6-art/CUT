@@ -27,15 +27,19 @@ type WindowsMediaEvidence struct {
 	SHA256 string
 }
 
-func qualifyMediaLeaf(name string) bool {
+func mediaLeafBound(name string) int64 {
+	if n := captionScratchLeafBound(name); n > 0 {
+		return n
+	}
 	switch name {
 	case "normalized.wav", "normalized.mp4", "proxy.mp4", "proxy.wav", "output.mp4", "segments.h264":
-		return true
+		return HighAssetFileLimit
 	}
-	return false
+	return 0
 }
+func qualifyMediaLeaf(name string) bool { return mediaLeafBound(name) > 0 }
 func validMediaProof(p WindowsMediaEvidence) bool {
-	return qualifyMediaLeaf(p.Name) && p.Bytes > 0 && p.Bytes <= HighAssetFileLimit && digestRE.MatchString(p.SHA256)
+	return p.Bytes > 0 && p.Bytes <= mediaLeafBound(p.Name) && digestRE.MatchString(p.SHA256)
 }
 
 // WindowsMediaStage owns exactly one WRITE_THROUGH private media file in a
@@ -75,7 +79,7 @@ func (d *WindowsHighStorage) newMediaStage(name, outputID string, max int64) (*W
 	if err := d.mediaRoot(export); err != nil {
 		return nil, err
 	}
-	if max < 1 || max > HighAssetFileLimit || !qualifyMediaLeaf(name) || (export && (!uuid.MatchString(outputID) || name != "output.mp4")) || (!export && name == "output.mp4") {
+	if max < 1 || max > mediaLeafBound(name) || (export && (!uuid.MatchString(outputID) || name != "output.mp4")) || (!export && name == "output.mp4") {
 		return nil, bad("unqualified media stage type or bound")
 	}
 	free, err := d.AvailableBytes()
@@ -124,6 +128,9 @@ func (d *WindowsHighStorage) newMediaStage(name, outputID string, max int64) (*W
 func (d *WindowsHighStorage) BeginDerivativeStage(name string, max int64) (*WindowsMediaStage, error) {
 	if name == "segments.h264" {
 		return nil, bad("use the dedicated protected Annex B spool")
+	}
+	if captionScratchLeafBound(name) > 0 {
+		return nil, bad("caption scratch is a dedicated private lease, not a derivative")
 	}
 	return d.newMediaStage(name, "", max)
 }
@@ -428,7 +435,7 @@ func (s *WindowsMediaStage) CopyQualifiedDerivative(ctx context.Context, t *Wind
 	if err := s.check(); err != nil {
 		return err
 	}
-	if t == nil || s.outputID != "" || !s.sealed || s.activeProbe != nil || qualified != s.evidence {
+	if t == nil || s.outputID != "" || captionScratchLeafBound(s.name) > 0 || !s.sealed || s.activeProbe != nil || qualified != s.evidence {
 		return bad("derivative evidence or lease differs")
 	}
 	if err := t.check(); err != nil {
@@ -653,7 +660,7 @@ func removeMediaStage(d, s *WindowsHighStorage) error {
 			return e
 		}
 		handles = append(handles, f)
-		bound := HighAssetFileLimit
+		bound := mediaLeafBound(name)
 		if name == "receipt.json" {
 			bound = HighMetadataLimit
 		}

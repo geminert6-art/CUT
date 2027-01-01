@@ -142,7 +142,7 @@ func windowsHighReadable(leaf string) bool {
 // single-link, ordinary named application artifact. The caller must Close it.
 // No other write/delete handle may coexist; never reopen the path for reads.
 func (d *WindowsHighStorage) OpenRegular(leaf string, maxBytes int64) (*os.File, os.FileInfo, error) {
-	if !windowsHighReadable(leaf) || maxBytes < 0 {
+	if (!windowsHighReadable(leaf) && !captionScratchReadAllowed(d, leaf, maxBytes)) || maxBytes < 0 {
 		return nil, nil, bad("unknown storage leaf or limit")
 	}
 	if err := d.check(); err != nil {

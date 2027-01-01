@@ -147,6 +147,16 @@ func (r *WindowsDirectCandidate) commitVerified(ctx context.Context, current Win
 	if ctx == nil || r == nil || r.done || r.stage == nil || !current.valid() || current != r.scope {
 		return nil, nil, directFail("current authenticated native direct scope differs")
 	}
+	return r.commitPinnedVerified(ctx, doc, receiptForVerifiedOutput)
+}
+
+// The scope must already have been validated by the typed in-package
+// verifier. The zero-caption direct gate above remains unchanged; only the
+// separate paired-styled verifier admits a nonempty pinned caption scope.
+func (r *WindowsDirectCandidate) commitPinnedVerified(ctx context.Context, doc timeline2.Document, receiptForVerifiedOutput func() ([]byte, error)) (*timeline2.WindowsHighStorage, []byte, error) {
+	if ctx == nil || r == nil || r.done || r.stage == nil || r.source == nil || receiptForVerifiedOutput == nil {
+		return nil, nil, directFail("inactive pinned verified candidate")
+	}
 	if e := ctx.Err(); e != nil {
 		return nil, nil, e
 	}
