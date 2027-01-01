@@ -1,9 +1,10 @@
 """Host guard tests. Simulated instrumentation text cannot establish guest execution."""
-import json,os,pathlib,sys,tempfile,unittest
+import json,os,pathlib,subprocess,sys,tempfile,unittest
 from unittest.mock import patch
 sys.path.insert(0,str(pathlib.Path(__file__).resolve().parent/"ci"))
 import look_editor_summary as ls,aggregate_look_editor as ag
 from cleanup_owned import finish_summary
+from look_ui_build_diagnostic import parse as build_parse,sanitize as build_sanitize,STAGES as BUILD_STAGES
 from paired_editor_summary import HOST
 from verify_apks import LOOK_UI_RUNNER,LOOK_RUNNER,NATIVE_RUNNERS,validate_instrumentation,validate_look_editor_entry,validate_qa_provider
 
@@ -61,12 +62,36 @@ class LookEditorContracts(unittest.TestCase):
         script=(qa/"ci/run-reviewed.sh").read_text()
         self.assertIn("export CUT_ANDROID_PAIRED_LOOK_UI_QA=0",script)
         self.assertIn("software-pair-look-ui) AGGREGATE=aggregate_look_editor.py; export CUT_ANDROID_HIGH_FIXTURES=0 CUT_ANDROID_PAIRED_LOOK_UI_QA=1",script)
+    def test_build_failure_diagnostics_redaction(self):
+        for phase in BUILD_STAGES:
+            raw="some private paths SECRET\nCUT_LOOK_UI_BUILD_V1 stage="+phase+" result=failed\nmore SECRET"
+            d=build_parse(raw,1);self.assertEqual(d["phase"],phase);self.assertEqual(d["result"],"failed");self.assertNotIn("SECRET",json.dumps(d))
+        good="CUT_LOOK_UI_BUILD_V1 stage=complete result=passed"
+        self.assertEqual(build_parse(good,0),{"phase":"complete","result":"passed","exitCode":0,"markerValid":True})
+        for bad in (good+"\n"+good,"CUT_LOOK_UI_BUILD_V1 stage=SECRET result=failed","CUT_LOOK_UI_BUILD_V1 stage=test-java result=passed",
+                    "CUT_LOOK_UI_BUILD_V1 stage=app-java result=failed SECRET","compiler path only SECRET"):
+            self.assertEqual(build_parse(bad,0)["result"],"unavailable");self.assertNotIn("SECRET",json.dumps(build_parse(bad,0)))
+        self.assertEqual(build_parse(good,3)["result"],"unavailable")
+        self.assertEqual(build_sanitize({"phase":"complete","result":"passed","exitCode":False,"markerValid":True})["result"],"unavailable")
+        self.assertEqual(build_sanitize({"phase":"complete","result":"passed","exitCode":0,"markerValid":True,"raw":"SECRET"})["result"],"unavailable")
+    def test_actual_setup_failure_marker_is_scoped(self):
+        path=pathlib.Path(__file__).resolve().parents[2]/"platform/android/build.sh"
+        env=dict(os.environ);env.pop("JAVA_HOME",None)
+        with tempfile.TemporaryDirectory() as tmp:
+            for flag in ("0","1"):
+                e=dict(env,CUT_ANDROID_PAIRED_LOOK_UI_QA=flag)
+                p=subprocess.run(["bash",str(path)],cwd=tmp,env=e,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=10)
+                self.assertNotEqual(p.returncode,0)
+                observed=build_parse(p.stderr,p.returncode)
+                self.assertEqual(observed["phase"],"setup" if flag=="1" else "unavailable")
+                self.assertEqual(observed["markerValid"],flag=="1")
     def test_aggregate_and_cleanup_refusal(self):
         with tempfile.TemporaryDirectory() as tmp:
             w=pathlib.Path(tmp);(w/"qualification").mkdir();s=signing();r=references();q=positive()
             ident={"androidApi":34,"mode":"software-pair-look-ui","appSha256":s["appSha256"],"testSha256":s["testSha256"],"postApkShaVerified":True}
             def put(name,obj):(w/name).write_text(json.dumps(obj))
-            put("signing.json",s);put("look-ui-fixture.json",r);put("qualification/identity.json",ident);put("qualification/qualification.json",q)
+            diag={"phase":"complete","result":"passed","exitCode":0,"markerValid":True}
+            put("signing.json",s);put("look-ui-fixture.json",r);put("qualification/identity.json",ident);put("qualification/qualification.json",q);put("look-ui-build-diagnostic.json",diag)
             def phases(seq):(w/"results.tsv").write_text("".join(p+"\tpassed\n" for p in seq))
             def trace(seq):(w/"qualification/steps.tsv").write_text("".join(p+"\tstarted\n"+p+"\tpassed\n" for p in seq))
             phases(ag.CI_PHASES);trace(HOST)
@@ -80,7 +105,8 @@ class LookEditorContracts(unittest.TestCase):
                     trace(seq);self.assertFalse(run()["qualification"]["pairedLookEditorQualified"])
                 trace(HOST)
                 for name,expected,altered in (("signing.json",s,{"pairedLookEditorProviderPrivate":False}),("look-ui-fixture.json",r,{"strengths":[0,100]}),
-                     ("qualification/identity.json",ident,{"mode":"software-pair-look"}),("qualification/qualification.json",q,{"readbacks":{}})):
+                     ("qualification/identity.json",ident,{"mode":"software-pair-look"}),("qualification/qualification.json",q,{"readbacks":{}}),
+                     ("look-ui-build-diagnostic.json",diag,{"phase":"editable-chart","result":"failed","exitCode":1})):
                     put(name,dict(expected,**altered));self.assertFalse(run()["passed"]);put(name,expected)
                 self.assertFalse(run(1)["passed"])
             d=w/"cut-android-summary";d.mkdir();out=d/"summary.json";put("cut-android-summary/summary.json",good)

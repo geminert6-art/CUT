@@ -187,7 +187,17 @@ if [[ "$MODE" == high-profile || "$MODE" == software-only || "$MODE" == software
   private_step 'High-profile host-only clock and buffer checks' "$W/high-host.log" bash "$CUT/platform/android/tests/run-high-profile-host.sh"
 fi
 export CUT_ANDROID_WITH_TESTS=1 CUT_ANDROID_OUT="$W/build" CUT_ANDROID_TARGETS=android/arm64,android/amd64
-private_step 'Actual CUT Android APK and qualification APK build' "$W/build.log" bash "$CUT/platform/android/build.sh"
+if [[ "$MODE" == software-pair-look-ui ]];then
+  # Keep compiler/fixture output private. Preserve only one reviewed literal
+  # failure-location token, even when the build fails before a guest exists.
+  build_rc=0
+  bash "$CUT/platform/android/build.sh" >"$W/build.log" 2>&1 || build_rc=$?
+  private_step 'Editable grade bounded build diagnostic' "$W/build-diagnostic.log" python3 "$CI/look_ui_build_diagnostic.py" \
+      --log "$W/build.log" --exit-code "$build_rc" --out "$W/look-ui-build-diagnostic.json"
+  ((build_rc==0)) || fail 'Actual CUT Android APK and qualification APK build failed. Raw development output is not published.'
+else
+  private_step 'Actual CUT Android APK and qualification APK build' "$W/build.log" bash "$CUT/platform/android/build.sh"
+fi
 [[ -s "$W/build/CUT-android-unsigned.apk" && -s "$W/build/CUT-android-qualification-unsigned.apk" ]] || fail 'Expected two actual unsigned APK build outputs.'
 record build passed
 

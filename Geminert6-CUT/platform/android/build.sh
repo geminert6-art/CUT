@@ -2,6 +2,25 @@
 # Builds actual native Java + Go APK, not a WebView wrapper. No signing,
 # installation, credentials, paid API or external download performed here.
 set -euo pipefail
+# A fixed-vocabulary build location marker, emitted only for the editable
+# disposable QA lane and consumed from private logs. No command or path.
+BUILD_STAGE=setup
+work=
+finish_build(){
+    local rc=$?
+    trap - EXIT
+    if [[ -n "$work" ]];then
+        if ! rm -rf -- "$work";then
+            if ((rc==0));then rc=1;BUILD_STAGE=cleanup;fi
+        fi
+    fi
+    if [[ "${CUT_ANDROID_PAIRED_LOOK_UI_QA:-0}" == 1 ]];then
+        if ((rc==0));then printf 'CUT_LOOK_UI_BUILD_V1 stage=complete result=passed\n' >&2
+        else printf 'CUT_LOOK_UI_BUILD_V1 stage=%s result=failed\n' "$BUILD_STAGE" >&2;fi
+    fi
+    exit "$rc"
+}
+trap finish_build EXIT
 HERE="$(cd -- "$(dirname -- "$0")" && pwd)"
 : "${JAVA_HOME:?Set JAVA_HOME to JDK 17+}"
 : "${ANDROID_HOME:?Set ANDROID_HOME to installed Android SDK}"
@@ -13,12 +32,14 @@ for check in "$JAVA_HOME/bin/javac" "$JAVA_HOME/bin/jar" "$BT/aapt2" "$BT/d8" "$
 command -v gomobile >/dev/null; command -v go >/dev/null
 test ! -e "$CUT_ANDROID_OUT" || { echo 'Choose a new output directory' >&2;exit 1;}
 mkdir -p "$CUT_ANDROID_OUT"; OUT="$(cd -- "$CUT_ANDROID_OUT" && pwd)"
-work="$(mktemp -d)"; trap 'rm -rf -- "$work"' EXIT
+work="$(mktemp -d)"
+BUILD_STAGE=native-bridge
 export PATH="$JAVA_HOME/bin:$PATH" ANDROID_SDK_ROOT="$ANDROID_HOME" GOWORK=off GOTOOLCHAIN=local
 # Target arm64 and x86_64 (emulator test ABI). No local SDK mutation.
 export GOFLAGS="-mod=mod -buildvcs=false"
 (cd "$HERE/bridge" && gomobile bind -target="${CUT_ANDROID_TARGETS:-android/arm64,android/amd64}" -androidapi 28 -o "$work/cutnative.aar" .)
 unzip -p "$work/cutnative.aar" classes.jar > "$work/bridge.jar"
+BUILD_STAGE=app-config
 "$BT/aapt2" compile --dir "$HERE/src/main/res" -o "$work/res.zip"
 mkdir -p "$work/gen/org/geminert6/cut" "$work/java" "$work/dex"
 QA_EDITOR="${CUT_ANDROID_SOFTWARE_UI_QA:-0}"
@@ -82,7 +103,9 @@ if [[ "$PAIR_LOOK" == 1 || "$LOOK_UI" == 1 ]];then java_src+=("$HERE/tests/look/
 if [[ "$QA_EDITOR" == 1 ]];then java_src+=("$HERE/tests/qaapp/SoftwareUiFixtureProvider.java");fi
 if [[ "$PAIR_EDITOR" == 1 ]];then java_src+=("$HERE/tests/qaapp/PairEditorActivity.java" "$HERE/tests/qaapp/PairEditorFiles.java" "$HERE/tests/qaapp/PairEditorFixtureProvider.java");fi
 if [[ "$LOOK_UI" == 1 ]];then java_src+=("$HERE/tests/qaapp/PairEditorFiles.java" "$HERE/tests/lookui/LookEditorActivity.java" "$HERE/tests/lookui/LookEditorStore.java" "$HERE/tests/lookui/LookEditorFixtureProvider.java");fi
+BUILD_STAGE=app-java
 "$JAVA_HOME/bin/javac" --release 8 -cp "$ANDROID_JAR:$work/bridge.jar" -d "$work/java" "${java_src[@]}"
+BUILD_STAGE=app-package
 "$JAVA_HOME/bin/jar" --create --file "$work/app.jar" -C "$work/java" .
 "$BT/d8" --min-api 28 --lib "$ANDROID_JAR" --output "$work/dex" "$work/app.jar" "$work/bridge.jar"
 python3 - "$work" <<'PY'
@@ -105,6 +128,7 @@ PY
 unzip -l "$OUT/CUT-android-unsigned.apk" > "$OUT/APK-CONTENTS.txt"
 (cd "$OUT" && sha256sum CUT-android-unsigned.apk > SHA256SUMS.txt)
 if test "${CUT_ANDROID_WITH_TESTS:-0}" = 1; then
+    BUILD_STAGE=base-fixtures
     CUT_ANDROID_PAIRED_AV_QA="$((PAIR_QA | PAIR_EDITOR))" "$HERE/tests/device/make-fixtures.sh" "$work/fixtures"
     mkdir "$work/test-classes" "$work/test-dex"
     q_extra=();q_manifest="$HERE/tests/device/AndroidManifest.xml"
@@ -134,12 +158,17 @@ Path(sys.argv[2]).write_text(s.replace('</manifest>',' <instrumentation android:
 PYLOOK
     fi
     if [[ "$LOOK_UI" == 1 ]];then
-        python3 "$HERE/tests/look/look_fixtures.py" generate "$work/fixtures"
+        BUILD_STAGE=editable-chart
+        python3 "$HERE/tests/look/look_fixtures.py" generate "$work/fixtures" --editable-calibration
+        BUILD_STAGE=editable-half-reference
         python3 "$HERE/tests/lookui/look_edit_fixtures.py" generate "$work/fixtures"
+        BUILD_STAGE=editable-manifest
         q_extra+=("$HERE/tests/look/CurveSwatches.java" "$HERE/tests/lookui/LookEditorQualification.java");q_manifest="$work/look-editor-instrumentation.xml"
         python3 "$HERE/tests/lookui/look_manifest.py" instrumentation "$HERE/tests/device/AndroidManifest.xml" "$q_manifest"
     fi
+    BUILD_STAGE=test-java
     "$JAVA_HOME/bin/javac" --release 8 -cp "$ANDROID_JAR:$work/bridge.jar:$work/app.jar" -d "$work/test-classes" "$HERE/tests/device/NativeQualification.java" "$HERE/tests/device/HighProfileNativeQualification.java" "$HERE/tests/device/SoftwareOnlyNativeQualification.java" "$HERE/tests/device/SoftwareUiEditorQualification.java" "${q_extra[@]}"
+    BUILD_STAGE=test-package
     "$JAVA_HOME/bin/jar" --create --file "$work/test.jar" -C "$work/test-classes" .
     "$BT/d8" --min-api 28 --lib "$ANDROID_JAR" --classpath "$work/app.jar" --classpath "$work/bridge.jar" --output "$work/test-dex" "$work/test.jar"
     "$BT/aapt2" link -I "$ANDROID_JAR" --manifest "$q_manifest" --min-sdk-version 28 --target-sdk-version 36 -A "$work/fixtures" -o "$work/test-resources.apk"
@@ -154,4 +183,5 @@ PYTEST
     "$BT/zipalign" -c -P 16 4 "$OUT/CUT-android-qualification-unsigned.apk"
     (cd "$OUT" && sha256sum CUT-android-qualification-unsigned.apk >> SHA256SUMS.txt)
 fi
+BUILD_STAGE=complete
 echo "Unsigned Android source build verified structurally: $OUT"

@@ -25,9 +25,15 @@ def need(value,message):
     if not value:raise RuntimeError(message)
 def new(path,data):
     with path.open("xb") as f:f.write(data)
-def fixture(w):
+def fixture(w,editable_calibration=False):
     rng=random.Random(193759)
-    cal=[(238,32,21),(23,231,43),(25,38,226),(116,117,117),(0,0,0),(255,255,255),(218,123,39),(78,165,187)]
+    # Preserve the original qualified 100%-look chart exactly. The editable
+    # oracle additionally needs stable, high-separation RGB patches between
+    # 0/50/100%. The old test had just two marginal >12-code differences
+    # on several frames; four chroma-rich controls provide independent
+    # redundant separation without changing the guest tolerance.
+    cal=([(128,0,192),(120,0,184),(144,0,192),(128,8,184),(0,0,0),(255,255,255),(116,117,117),(78,165,187)]
+         if editable_calibration else [(238,32,21),(23,231,43),(25,38,226),(116,117,117),(0,0,0),(255,255,255),(218,123,39),(78,165,187)])
     pixels=bytearray()
     for _ in range(96):
         for c in cal+[(rng.randrange(16,240),rng.randrange(16,240),rng.randrange(16,240)) for _ in range(24)]:
@@ -106,11 +112,12 @@ def verify(w):
     print(f"40 independently decoded graded frame charts; 32 RGB-patch locations per frame; all timeline permutations/no-op apart by mean >{int(d)} code units. 64000 stereo pairs.")
 
 def main():
-    p=argparse.ArgumentParser(description=__doc__);p.add_argument("mode",choices=("generate","verify","apk"));p.add_argument("path",type=Path);o=p.parse_args()
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument("mode",choices=("generate","verify","apk"));p.add_argument("path",type=Path);p.add_argument("--editable-calibration",action="store_true");o=p.parse_args()
+    need(not o.editable_calibration or o.mode=="generate","editable geometry only on explicit generation")
     w=o.path.resolve()
     if o.mode=="generate":
         need(w.is_dir() and not any((w/n).exists() for n in ALL),"need fresh private fixture outputs")
-        new(w/LUT,(HERE/LUT).read_bytes());fixture(w);a=reference(w,False);b=reference(w,True)
+        new(w/LUT,(HERE/LUT).read_bytes());fixture(w,o.editable_calibration);a=reference(w,False);b=reference(w,True)
         discriminate(a,b);new(w/RAW,a);new(w/EXPECTED,b);new(w/AUDIO,audio(w))
     elif o.mode=="verify":verify(w)
     else:

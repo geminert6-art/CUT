@@ -4,6 +4,7 @@ from aggregate import approved_signing,boot_evidence,fixture_evidence,gate_diagn
 from aggregate_paired_editor import CI_PHASES,exact_phase_evidence
 from paired_editor_summary import HOST
 from look_editor_summary import success,sanitized
+from look_ui_build_diagnostic import sanitize as build_diag
 RUNNER="org.geminert6.cut.qualification/org.geminert6.cut.LookEditorQualification"
 def signed(v):
     return (approved_signing(v) and v.get("pairedLookEditorQaBuild") is True and v.get("pairedLookEditorRunner")==RUNNER
@@ -22,12 +23,13 @@ def aggregate(w,rc,lock):
     trace=exact_phase_evidence(w/"qualification/steps.tsv",[p+"\t"+r for p in HOST for r in ("started","passed")])
     phases=exact_phase_evidence(w/"results.tsv",[p+"\tpassed" for p in CI_PHASES])
     report=safe_json(w/"qualification/qualification.json");g=sanitized(report)
-    ok=bool(type(rc) is int and rc==0 and fixture and matched and trace and phases and src["sourceBytesAndModesUnchanged"] and tools["actualPinsVerified"]
+    diagnostic=build_diag(safe_json(w/"look-ui-build-diagnostic.json"))
+    ok=bool(type(rc) is int and rc==0 and diagnostic["result"]=="passed" and fixture and matched and trace and phases and src["sourceBytesAndModesUnchanged"] and tools["actualPinsVerified"]
         and boot["passed"] and base["passed"] and success(report))
     g.update(passed=ok,pairedLookEditorQualified=ok,typedStrengthQualified=ok,matchedApi34AndApkDigests=bool(matched))
     return {"passed":ok,"scope":"Separate API34 x86_64 software paired 1D RGB grade widgets and synthetic authorized picker results; 0% and 50% decoded separately, 40 frames/3840 color components/64000 stereo pairs each; not real Files picker, shipping, physical device, hardware, UHD, arbitrary source, or 3D LUT.",
           "source":src,"tools":tools,"guest":boot,"fixtureMedia":base,"signatureVerified":bool(sig),"typedStrengthHostReferencesVerified":bool(fixture),
-          "completeOrderedHostTrace":trace,"completeOrderedCiStages":phases,"phases":status_rows(w/"results.tsv"),"qualificationDiagnostics":gate_diagnostics(w),"qualification":g,
+          "completeOrderedHostTrace":trace,"completeOrderedCiStages":phases,"phases":status_rows(w/"results.tsv"),"buildDiagnostics":diagnostic,"qualificationDiagnostics":gate_diagnostics(w),"qualification":g,
           "appSha256":s.get("appSha256") if is_sha(s.get("appSha256")) else None,"testSha256":s.get("testSha256") if is_sha(s.get("testSha256")) else None}
 def main():
     p=argparse.ArgumentParser();p.add_argument("--work",type=pathlib.Path,required=True);p.add_argument("--out",type=pathlib.Path,required=True)
